@@ -73,6 +73,20 @@ export const CSS = `
   --dk-x: 1;
   --dk-y: 1;
 
+  /* The open panel's box, and the person's to change: the grip in its far
+     corner drags these, and they are remembered per app. See \`size.ts\`.
+
+     Custom properties for the same two reasons position is. They cross the
+     shadow boundary, so a host app that wants a 520px panel by default can say
+     so in its own stylesheet with no JavaScript -- the widget writes these
+     inline only once somebody has actually resized it, and the outer tree
+     outranks \`:host\`. And they feed the \`min()\` in \`.dk-panel\` rather than
+     replacing it, which is what keeps a panel somebody made wide on a monitor
+     from hanging off the edge of a laptop: the viewport wins on every frame,
+     in CSS, and the number the person chose is kept whole underneath it. */
+  --dk-panel-w: 380px;
+  --dk-panel-h: 520px;
+
   all: initial;
   position: fixed;
   left: calc(var(--dk-gap) + var(--dk-x) * (100vw - var(--dk-gap) * 2));
@@ -181,8 +195,24 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .dk-panel {
   display: none;
   flex-direction: column;
-  width: min(380px, calc(100vw - 32px));
-  height: min(520px, calc(100vh - 32px));
+  /* The containing block for the resize grip, which is positioned in whichever
+     corner of this box can actually move. */
+  position: relative;
+  /* THE SIZE RULE, and the \`min()\` is the maximum: the first argument is what
+     the person chose (or the stylesheet's default) and the second is the
+     viewport, so a panel that was resized on a big screen still shrinks to fit
+     a small one instead of hanging off it. The inset is \`--dk-gap\` doubled
+     rather than a literal 32px so this agrees with the position arithmetic on
+     \`:host\` when a host app overrides the gap.
+
+     There is deliberately NO \`min-width\` here. A floor in CSS would beat the
+     \`min()\` above and win, and a panel that refuses to go under 280px in a
+     300px window is a panel hanging off the side of a phone. The floor is in
+     \`size.ts\`, where it belongs: it is a claim about what the panel's contents
+     need, and it applies to what the person can CHOOSE, not to what the
+     viewport can impose. */
+  width: min(var(--dk-panel-w), calc(100vw - var(--dk-gap) * 2));
+  height: min(var(--dk-panel-h), calc(100vh - var(--dk-gap) * 2));
   background: var(--dk-bg);
   border: 1px solid var(--dk-line);
   border-radius: var(--dk-radius);
@@ -229,6 +259,72 @@ button { font: inherit; color: inherit; cursor: pointer; }
    is a real button with a real label for anybody not reading the glyph. */
 .dk-gear { font-size: 15px; line-height: 1; }
 .dk-gear[aria-expanded="true"] { background: var(--dk-you); color: var(--dk-fg); }
+
+/* THE RESIZE GRIP.
+
+   In the corner of the panel that can actually move, which is the far one from
+   wherever the panel is anchored: the top-left for the default bottom-right
+   panel. \`size.ts\` explains at length why that is the only corner a handle can
+   sit on here and why \`resize: both\` is wrong for a box whose \`:host\` carries
+   a \`translate\` -- the short version is that a native handle grows the panel
+   away from the pointer. The class is written by \`size.ts\` and the four corner
+   rules below are the whole of what it needs from the stylesheet.
+
+   Inside the shadow boundary like everything else here, and it relies on no
+   host-page CSS: the host app's rules cannot reach it, and a grip that needed
+   their \`box-sizing\` or their \`button\` reset would be a grip that is a
+   different size in every app it is dropped into.
+
+   14px, inset by 2, and both numbers are the answer to the same problem: this
+   thing sits on top of the panel's own chrome. The grip's corner moves with the
+   anchor, so it is over the move grip at a bottom-right panel, over the
+   minimise button at a bottom-left one, and over the end of the composer at
+   either of the top ones -- there is no corner of this panel that is empty. The
+   chrome all carries 8 to 10px of padding, so a 14px grip inset by 2 overlaps
+   only padding and a few pixels of one button's box, and it clears the 10px
+   corner radius that \`overflow: hidden\` would otherwise clip the outer stroke
+   against. Bigger would be a nicer target and would start eating presses aimed
+   at the buttons, which is the bug the move grip was moved across the header to
+   fix; the keyboard path is how somebody who cannot hit 14px resizes. */
+.dk-size {
+  position: absolute;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  /* What makes a finger resize the panel instead of scrolling the page behind
+     it, scoped to the grip so the transcript still scrolls by touch. */
+  touch-action: none;
+  /* The two diagonal strokes people already read as a resize corner, drawn
+     rather than typed: a glyph would be a different size in every font, and
+     this one has to line up with a corner. */
+  background-image: linear-gradient(
+    135deg,
+    transparent 0 42%,
+    var(--dk-line) 42% 50%,
+    transparent 50% 62%,
+    var(--dk-line) 62% 70%,
+    transparent 70%
+  );
+  opacity: 0.85;
+}
+.dk-size:hover, .dk-size:focus-visible { opacity: 1; }
+.dk-size-l { left: 2px; }
+.dk-size-r { right: 2px; }
+.dk-size-t { top: 2px; }
+.dk-size-b { bottom: 2px; }
+/* The strokes run along the diagonal the grip is on, so the corner looks like
+   a corner in all four of them. */
+.dk-size-l.dk-size-t, .dk-size-r.dk-size-b { cursor: nwse-resize; }
+.dk-size-l.dk-size-b, .dk-size-r.dk-size-t { cursor: nesw-resize; }
+.dk-size-l.dk-size-t { rotate: 180deg; }
+.dk-size-r.dk-size-t { rotate: 270deg; }
+.dk-size-l.dk-size-b { rotate: 90deg; }
+/* A resize in flight. The grip keeps the pointer by capture, so this is the
+   one element that has to say so. */
+.dk-size-on { opacity: 1; }
 
 /* Announcements only. Visually hidden rather than display:none, because a
    display:none live region is not announced at all -- and it lives outside the

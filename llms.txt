@@ -92,7 +92,7 @@ verb takes no predicate and acts on the current selection, so a count is always 
 - [packages/driverkit/src/agent/backend.ts](packages/driverkit/src/agent/backend.ts): `backendThink`, the
   deployment that actually ships, in thirty lines
 - [packages/driverkit/src/widget/widget.ts](packages/driverkit/src/widget/widget.ts): the corner panel, plain DOM,
-  commit gate, draggable and persisted position
+  commit gate, draggable and persisted position, resizable and persisted size
 - [packages/driverkit/CONTROLS.md](packages/driverkit/CONTROLS.md): `driverkit/controls` — `controlsFromDom`, the
   three generic verbs `press`, `type-into` and `commit-control` over elements marked `data-dk-control` with a
   `data-dk-kind`, and what that layer refuses to do. There is no reader API: an app with no store writes its own

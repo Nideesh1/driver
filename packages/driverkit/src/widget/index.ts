@@ -20,6 +20,13 @@ export type { Settings } from "./settings.ts";
 // a package's public surface.
 export { storageKey } from "./position.ts";
 export type { Corner, Fraction, Position } from "./position.ts";
+// And the size's key for the same reason — a "reset the panel" button that
+// cleared the position and left a 900px width behind has not reset the panel.
+// `MIN_W` and the rest of `size.ts` stay internal: a host that wants a
+// different default panel sets `--dk-panel-w` in its own stylesheet, which is
+// the hook that already exists, and the floor is not negotiable from outside.
+export { sizeKey } from "./size.ts";
+export type { Size } from "./size.ts";
 export type {
   AbortControllerCtor, AbortControllerLike, DocumentLike, ElementLike, EventLike,
   Listener, NodeLike, RectLike, StorageLike, StyleLike, WindowLike,

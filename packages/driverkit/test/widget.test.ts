@@ -17,7 +17,8 @@ import type { Think, ThinkInput } from "../src/agent/types.ts";
 import { runControls } from "../src/agent/control.ts";
 import type { RunControlsOptions } from "../src/agent/control.ts";
 import type { RunControls } from "../src/agent/types.ts";
-import { COMMIT_ASK_ABOVE, PANEL_TITLE, mountWidget, settingsKey, storageKey } from "../src/widget/index.ts";
+import { COMMIT_ASK_ABOVE, PANEL_TITLE, mountWidget, settingsKey, sizeKey, storageKey } from "../src/widget/index.ts";
+import { DEFAULT_H, DEFAULT_W, MIN_H, MIN_W } from "../src/widget/size.ts";
 import { CSS } from "../src/widget/css.ts";
 import type { Position, WidgetOptions } from "../src/widget/index.ts";
 import { FakeClock, FakeDocument, FakeNode, FakeStorage, FakeWindow, GAP, hide, instant } from "./fake-dom.ts";
@@ -1329,6 +1330,7 @@ interface PlaceOptions {
   win?: FakeWindow;
   open?: boolean;
   box?: { width: number; height: number };
+  resizable?: boolean;
 }
 
 function place(o: PlaceOptions = {}) {
@@ -1348,6 +1350,7 @@ function place(o: PlaceOptions = {}) {
   if (o.persist !== undefined) options.persist = o.persist;
   if (o.draggable !== undefined) options.draggable = o.draggable;
   if (o.snapThreshold !== undefined) options.snapThreshold = o.snapThreshold;
+  if (o.resizable !== undefined) options.resizable = o.resizable;
   const widget = mountWidget(app.driver, options);
   const host = doc.host();
   return { win, doc, storage, widget, host, rect: () => host.getBoundingClientRect() };
@@ -1909,6 +1912,351 @@ test("a drag of the grip does not swallow the next click somewhere else", () => 
   dragBy(host.one("dk-move"), -300, -100);
   host.one("dk-min").dispatch("click");
   assert.equal(host.one("dk-wrap").className, "dk-wrap", "a stale drag flag ate the minimise click");
+  widget.unmount();
+});
+
+// ---------------------------------------------------------------------------
+// How big the panel is.
+//
+// The same requirement as positioning, one step on: the widget drives the app
+// underneath itself, so how much of it the panel covers is the person's
+// business too. A 380px column is right for "find the Acme contacts" and wrong
+// for a twenty-step run whose rows are each ellipsised to nothing.
+//
+// The assertions are about the measured box wherever they can be, for the
+// reason the positioning ones are: the panel's position is a fraction of the
+// viewport LESS the panel's own width, so "a panel somebody widened is still on
+// the screen" is a claim about geometry and not about a custom property. The
+// fake runs the `min()` from `css.ts` to get there; see `FakeNode`.
+// ---------------------------------------------------------------------------
+
+/** The panel's own corner grip. */
+function sizeGrip(host: FakeNode): FakeNode {
+  return host.one("dk-size");
+}
+
+test("the default size is left to the stylesheet, so a host app can size the panel in CSS", () => {
+  // Exactly the argument the default POSITION rests on. `--dk-panel-w` is a
+  // custom property, custom properties are the one thing that crosses a shadow
+  // boundary, and one written inline would outrank the host app's own
+  // stylesheet forever. So until somebody resizes the panel, nothing is
+  // written and `:host` decides.
+  const { widget, host, rect } = place();
+  assert.equal(host.style.props.has("--dk-panel-w"), false, "the widget wrote a size nobody chose");
+  assert.equal(host.style.props.has("--dk-panel-h"), false);
+  assert.equal(widget.size(), null);
+  near(rect().width, DEFAULT_W);
+  near(rect().height, DEFAULT_H);
+  widget.unmount();
+});
+
+test("the stylesheet's default panel and the size module's idea of it are the same panel", () => {
+  // Two numbers for one fact, because the stylesheet is a string and parsing
+  // it to find them would be worse. This is what keeps them from drifting: a
+  // click on the grip resets to `DEFAULT_W`, and a default that disagreed with
+  // the CSS would reset the panel to a size nobody had ever seen.
+  assert.match(CSS, new RegExp(`--dk-panel-w:\\s*${DEFAULT_W}px`));
+  assert.match(CSS, new RegExp(`--dk-panel-h:\\s*${DEFAULT_H}px`));
+  // And the cap is still a `min()` against the viewport rather than a fixed
+  // size, which is what makes a panel resized on a monitor fit a laptop.
+  assert.match(CSS, /width: min\(var\(--dk-panel-w\), calc\(100vw - var\(--dk-gap\) \* 2\)\)/);
+  assert.match(CSS, /height: min\(var\(--dk-panel-h\), calc\(100vh - var\(--dk-gap\) \* 2\)\)/);
+});
+
+test("dragging the grip resizes the panel, and the pointer keeps the corner it grabbed", () => {
+  // The whole reason the grip is custom and is where it is. The default panel
+  // is anchored bottom-right, so its bottom-right corner CANNOT move -- it is
+  // pinned to the viewport's. The grip is therefore on the top-left, which is
+  // the corner the arithmetic lets move, and a pixel of pointer is a pixel of
+  // that edge. A native `resize: both` handle would have grown the panel away
+  // from the hand holding it; see `size.ts`.
+  const { widget, host, rect } = place();
+  dragBy(sizeGrip(host), -100, -50);
+  near(rect().width, DEFAULT_W + 100);
+  near(rect().height, DEFAULT_H + 50);
+  // The grabbed corner moved exactly as far as the pointer did.
+  near(rect().left, FAR_X - 100);
+  near(rect().top, FAR_Y - 50);
+  // And the anchored corner did not move at all, which is the other half of
+  // the same claim: the panel grew into the screen, not off it.
+  near(rect().left + rect().width, VIEW.width - GAP);
+  near(rect().top + rect().height, VIEW.height - GAP);
+  widget.unmount();
+});
+
+test("the grip is on the corner that can move, and it follows the panel round", () => {
+  // A grip on a corner that is pinned to the edge of the viewport is a grip
+  // that does not respond to being dragged, so which corner it is on is not
+  // decoration -- it is the feature.
+  const { widget, host } = place();
+  assert.match(sizeGrip(host).className, /dk-size-l/);
+  assert.match(sizeGrip(host).className, /dk-size-t/);
+  widget.moveTo("top-left");
+  assert.match(sizeGrip(host).className, /dk-size-r/);
+  assert.match(sizeGrip(host).className, /dk-size-b/);
+  widget.moveTo("bottom-left");
+  assert.match(sizeGrip(host).className, /dk-size-r/);
+  assert.match(sizeGrip(host).className, /dk-size-t/);
+  widget.unmount();
+});
+
+test("a top-left panel grows down and to the right, which is the way its grip points", () => {
+  const { widget, host, rect } = place({ position: "top-left" });
+  dragBy(sizeGrip(host), 100, 50);
+  near(rect().width, DEFAULT_W + 100);
+  near(rect().height, DEFAULT_H + 50);
+  near(rect().left, GAP);
+  near(rect().top, GAP);
+  widget.unmount();
+});
+
+test("a panel in the middle grows both ways at once, and the grip still tracks the pointer", () => {
+  // The case the gain in `size.ts` exists for. A centred panel spends half of
+  // every new pixel on each side, so the edge under the pointer moves half as
+  // far as the width changes -- and the pointer is the thing that has to be
+  // tracked, so the width changes twice as fast. At fx = 0.5 the factor is 2,
+  // and it is never more than that because the grip is only ever put on the
+  // near side of an axis the panel is already anchored past the middle of.
+  const { widget, host, rect } = place({ position: { x: 410, y: 140 } });
+  near(widget.position()!.fx, 0.5, 0.001);
+  near(rect().left, 410);
+  dragBy(sizeGrip(host), -50, 0);
+  near(rect().width, DEFAULT_W + 100);
+  near(rect().left, 360);
+  widget.unmount();
+});
+
+test("the floor is in JavaScript, because it is a claim about the panel and not about the window", () => {
+  // Under about 280px the step rows lose the verb name as well as the
+  // arguments, and a trace that does not say which verb ran is not a trace.
+  // Deliberately NOT a `min-width` in the stylesheet: that would beat the
+  // `min()` against the viewport and win, and a panel that refuses to go under
+  // 280px in a 300px window is a panel hanging off the side of a phone.
+  const { widget, host, rect } = place();
+  dragBy(sizeGrip(host), 5000, 5000);
+  near(rect().width, MIN_W);
+  near(rect().height, MIN_H);
+  assert.deepEqual(widget.size(), { w: MIN_W, h: MIN_H });
+  // And the floor is not ALSO in the stylesheet, where it would beat the
+  // viewport cap and win. The declaration that sizes the panel is the `min()`
+  // and nothing else, which is the same claim as the test above.
+  const rule = CSS.slice(CSS.indexOf(".dk-panel {"));
+  const declared = rule
+    .slice(0, rule.indexOf("\n}"))
+    .replace(/\/\*[^]*?\*\//g, "");
+  assert.doesNotMatch(declared, /min-width|min-height/);
+  widget.unmount();
+});
+
+test("the ceiling is the viewport, so a size chosen on a monitor still fits a laptop", () => {
+  // The reason a size is kept in PIXELS where a position cannot be. A stored
+  // offset of 1,100px describes an off-screen panel with no header to grab, so
+  // position is a fraction and `position.ts` argues it at length. A stored
+  // WIDTH has no such failure, because the cap is a `min()` in the stylesheet
+  // and runs on every frame -- so the number kept is the one the person chose,
+  // and it comes back whole on the big screen.
+  const storage = new FakeStorage();
+  storage.items.set(sizeKey("Contacts"), JSON.stringify({ w: 2000, h: 1800 }));
+  const win = new FakeWindow(VIEW.width, VIEW.height);
+  const { widget, rect } = place({ storage, win });
+  assert.deepEqual(widget.size(), { w: 2000, h: 1800 }, "the chosen size was overwritten, not capped");
+  near(rect().width, VIEW.width - GAP * 2);
+  near(rect().height, VIEW.height - GAP * 2);
+  // And the panel that no longer fits is pulled back to the near edge, where
+  // its header is still grabbable -- the positioner's clamp, reached through a
+  // panel resize instead of a window resize.
+  near(rect().left, GAP);
+  near(rect().top, GAP);
+
+  // Then the big screen again: the person's size and the stylesheet's
+  // bottom-right corner both come back, because neither was overwritten.
+  win.resize(2600, 2200);
+  near(rect().width, 2000);
+  near(rect().height, 1800);
+  near(rect().left + rect().width, 2600 - GAP);
+  near(rect().top + rect().height, 2200 - GAP);
+  widget.unmount();
+});
+
+test("the size survives a remount, per app and per viewer, in the same place the position does", () => {
+  const storage = new FakeStorage();
+  const first = place({ storage });
+  dragBy(sizeGrip(first.host), -120, -40);
+  const was = first.widget.size()!;
+  assert.deepEqual(was, { w: DEFAULT_W + 120, h: DEFAULT_H + 40 });
+  first.widget.unmount();
+
+  // One storage, one convention, namespaced by app name: two driverkit apps on
+  // one origin do not fight over one remembered panel.
+  assert.ok(storage.items.has(sizeKey("Contacts")));
+  assert.equal(sizeKey("Contacts"), "driverkit:widget:size:Contacts");
+
+  const again = place({ storage });
+  assert.deepEqual(again.widget.size(), was);
+  near(again.rect().width, DEFAULT_W + 120);
+  near(again.rect().height, DEFAULT_H + 40);
+  again.widget.unmount();
+});
+
+test("minimising keeps the size, and reopening comes back to it rather than to the default", () => {
+  const { widget, host, rect } = place();
+  dragBy(sizeGrip(host), -100, 0);
+  widget.close();
+  widget.open();
+  near(rect().width, DEFAULT_W + 100);
+  near(rect().left + rect().width, VIEW.width - GAP);
+  widget.unmount();
+});
+
+test("the grip resizes with bare arrows, where right and down mean bigger", () => {
+  // Bare arrows, and only on the grip, exactly as on the move button: the
+  // arrows inside this panel belong to the text input and the transcript.
+  //
+  // Right and down grow whichever corner the grip is currently on, which is
+  // the one place this disagrees with the pointer. A drag has a grip to follow
+  // and a keypress does not, "down-right is bigger" is the thing people already
+  // know, and a control whose arrow keys reverse when the panel moves would be
+  // a control whose behaviour depends on a fact nobody can see.
+  const { widget, host, rect } = place();
+  assert.ok(arrow(sizeGrip(host), "ArrowRight").defaultPrevented);
+  near(rect().width, DEFAULT_W + 32);
+  arrow(sizeGrip(host), "ArrowUp");
+  near(rect().height, DEFAULT_H - 32);
+  assert.deepEqual(widget.size(), { w: DEFAULT_W + 32, h: DEFAULT_H - 32 });
+  widget.unmount();
+});
+
+test("Alt and an arrow still moves the panel from the grip, instead of resizing it", () => {
+  // The resize is sitting next to a positioning feature that works from
+  // anywhere in the widget, the collapsed launcher included. Eating its
+  // modifier to gain a convenience would have broken the thing it is next to.
+  const { widget, host, rect } = place();
+  arrow(sizeGrip(host), "ArrowLeft", true);
+  assert.equal(widget.size(), null, "Alt and an arrow resized the panel");
+  near(rect().left, GAP);
+  widget.unmount();
+});
+
+test("a click on the grip is the default size back; the click that ends a drag is not", () => {
+  const { widget, host, rect } = place();
+  dragBy(sizeGrip(host), -100, -50);
+  // The drag ends in a click on the grip. Without the suppression every resize
+  // would finish by throwing away the size it had just produced.
+  sizeGrip(host).dispatch("click");
+  near(rect().width, DEFAULT_W + 100);
+  near(rect().height, DEFAULT_H + 50);
+  // A click on its own is the one jump a resize has an answer for. There is no
+  // "as big as the window" keystroke: that is not a size anybody wants their
+  // chat panel left at.
+  sizeGrip(host).dispatch("click");
+  near(rect().width, DEFAULT_W);
+  near(rect().height, DEFAULT_H);
+  assert.deepEqual(widget.size(), { w: DEFAULT_W, h: DEFAULT_H });
+  widget.unmount();
+});
+
+test("every resize is announced, from outside the panel like every move", () => {
+  const { widget, host } = place();
+  dragBy(sizeGrip(host), -100, -50);
+  assert.equal(host.one("dk-status").textContent, "Panel resized to 480 by 570 pixels");
+  widget.unmount();
+});
+
+test("resizable false leaves no grip in the panel and never writes a size", () => {
+  // The opt-out `draggable` is, for an app with its own idea about chrome. The
+  // grip is the only surface that resizes, so leaving it out of the tree is the
+  // whole of it.
+  const storage = new FakeStorage();
+  const { widget, host, rect } = place({ storage, resizable: false });
+  assert.equal(host.find("dk-size").length, 0);
+  assert.equal(widget.size(), null);
+  near(rect().width, DEFAULT_W);
+  assert.equal(storage.writes, 0);
+  widget.unmount();
+});
+
+test("persist false resizes for this session and remembers nothing", () => {
+  // One switch over the position, the settings and the size: somebody who said
+  // "write nothing down about me on this machine" did not mean "except the
+  // width".
+  const storage = new FakeStorage();
+  storage.items.set(sizeKey("Contacts"), JSON.stringify({ w: 900, h: 700 }));
+  const { widget, host, rect } = place({ storage, persist: false });
+  near(rect().width, DEFAULT_W, 0.5);
+  dragBy(sizeGrip(host), -100, 0);
+  near(rect().width, DEFAULT_W + 100);
+  assert.equal(storage.writes, 0, "a size was remembered after opting out");
+  widget.unmount();
+});
+
+test("a remembered size that is malformed, tiny or absurd is ignored rather than trusted", () => {
+  // Storage comes back as whatever is in it: a blob from an older version of
+  // this widget, or something a person typed into devtools. A value under the
+  // floor is the interesting one -- obeying it would open the panel at a size
+  // its own grip is hard to find in.
+  for (const raw of ["", "{", "null", '{"w":"wide"}', '{"w":null}', '{"w":12,"h":12}', '{"w":9e9}']) {
+    const storage = new FakeStorage();
+    storage.items.set(sizeKey("Contacts"), raw);
+    const { widget, rect } = place({ storage });
+    assert.equal(widget.size(), null, `trusted ${JSON.stringify(raw)}`);
+    near(rect().width, DEFAULT_W);
+    widget.unmount();
+  }
+});
+
+test("half a remembered size is still half a size, and the other axis takes the default", () => {
+  // Field by field, the forgiveness `settings.ts` applies for the same reason:
+  // a blob written by an older version of the widget is the ordinary case, not
+  // the exceptional one.
+  const storage = new FakeStorage();
+  storage.items.set(sizeKey("Contacts"), JSON.stringify({ w: 600 }));
+  const { widget, rect } = place({ storage });
+  near(rect().width, 600);
+  near(rect().height, DEFAULT_H);
+  widget.unmount();
+});
+
+test("storage that throws leaves the panel at the stylesheet's size instead of breaking it", () => {
+  const storage = new FakeStorage();
+  storage.items.set(sizeKey("Contacts"), JSON.stringify({ w: 600, h: 600 }));
+  storage.throwOnRead = true;
+  storage.throwOnWrite = true;
+  const { widget, host, rect } = place({ storage });
+  assert.equal(host.find("dk-launcher").length, 1, "nothing rendered");
+  near(rect().width, DEFAULT_W);
+  // And a write that throws -- a full quota, inside a pointerup handler --
+  // leaves the panel the size it was just dragged to.
+  dragBy(sizeGrip(host), -100, 0);
+  near(rect().width, DEFAULT_W + 100);
+  widget.unmount();
+});
+
+test("resizing survives an element with no style, rect or pointer capture", () => {
+  // `dom.ts` makes all of it optional, and this is why: a host that hands in a
+  // minimal element gets a panel that still mounts and still renders at the
+  // stylesheet's size. It just cannot be resized, and that is not worth
+  // failing an app's boot over.
+  const win = new FakeWindow(VIEW.width, VIEW.height);
+  const doc = new FakeDocument(true, win, BOX);
+  const bare = doc.createElement.bind(doc);
+  doc.createElement = (tag: string) => {
+    const node = bare(tag) as FakeNode;
+    hide(node, "style", "getBoundingClientRect", "setPointerCapture");
+    return node;
+  };
+  const app = contacts();
+  const widget = mountWidget(app.driver, {
+    think: async () => ({ text: "ok" }),
+    document: doc,
+    clock: instant,
+    window: win,
+    open: true,
+  });
+  const host = doc.host();
+  assert.equal(host.find("dk-launcher").length, 1, "nothing rendered");
+  dragBy(sizeGrip(host), -100, -50);
+  arrow(sizeGrip(host), "ArrowRight");
+  sizeGrip(host).dispatch("click");
   widget.unmount();
 });
 

@@ -88,6 +88,8 @@ import type { ChatInFlight } from "./chat.ts";
 import { spotlight } from "./highlight.ts";
 import { defaultStorage, positioner } from "./position.ts";
 import type { Fraction, Position } from "./position.ts";
+import { sizer } from "./size.ts";
+import type { Size, Sizer } from "./size.ts";
 import {
   SPEEDS,
   defaults as defaultSettings,
@@ -280,6 +282,19 @@ export interface WidgetOptions
   /** Default true. False nails the panel to wherever the option and the
    *  stylesheet put it — for an app that has its own idea about chrome. */
   draggable?: boolean;
+  /**
+   * Default true. False takes the resize grip out of the panel's corner and
+   * leaves the panel at the size the stylesheet says — for an app that has its
+   * own idea about chrome, the same opt-out `draggable` is.
+   *
+   * There is deliberately no `size` option beside `position`, because there
+   * does not need to be one: `--dk-panel-w` and `--dk-panel-h` are ordinary
+   * custom properties on the host element, so an app that wants a wider panel
+   * by default declares it in its own stylesheet and the widget never argues.
+   * A remembered size still beats that, for the same reason a remembered
+   * position beats `position`: the person was looking at their own screen.
+   */
+  resizable?: boolean;
   /** How close to a corner a drop has to be to land in it, in pixels. Default
    *  72. 0 switches snapping off. */
   snapThreshold?: number;
@@ -490,6 +505,11 @@ export interface Widget {
   /** Where the panel is, as fractions of the free space in `[0, 1]`, or null
    *  while nobody has moved it and the stylesheet is still in charge. */
   position: () => Fraction | null;
+  /** How big the open panel is, in CSS pixels, or null while nobody has
+   *  resized it and the stylesheet is still in charge. The viewport can still
+   *  be showing something smaller: the cap is a `min()` in `css.ts` and the
+   *  number here is what the person chose. */
+  size: () => Size | null;
 }
 
 const STOP_NOTE: Record<StopReason, string | null> = {
@@ -998,6 +1018,33 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
   panel.appendChild(form);
 
   /**
+   * The resize grip: a real `<button>` in the corner of the panel that can
+   * move, for exactly the reasons the drag grip is one.
+   *
+   * It is the affordance AND the keyboard control, because a resize handle with
+   * no focusable element in it is a feature that exists only for people with a
+   * mouse. Last in the panel and absolutely positioned, so it is over the
+   * corner of whatever is there — which at the default anchor is the header's
+   * own corner, and the header is inert, so nothing is covered that a press was
+   * aimed at.
+   *
+   * Appended only when the host app allows resizing. The element is built
+   * either way so `size.ts` always has something to write a class to, and an
+   * element that is in no tree is an element nobody can press.
+   */
+  const sizeGrip = el("button", "dk-size");
+  sizeGrip.setAttribute("type", "button");
+  sizeGrip.setAttribute(
+    "aria-label",
+    "Resize panel: arrow keys to resize, Enter for the default size",
+  );
+  sizeGrip.setAttribute(
+    "title",
+    "Drag to resize. Arrow keys to resize, Enter (or a click) for the default size.",
+  );
+  if (options.resizable !== false) panel.appendChild(sizeGrip);
+
+  /**
    * Every element in the transcript, in the order it was added.
    *
    * Kept because clearing has to be able to empty the log, and there is no way
@@ -1143,6 +1190,13 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
 
   // Positioning. Built before the wiring because the launcher's click handler
   // has to ask it whether that click is really the tail of a drag.
+  // Assigned just below, and referenced from the positioner's `onPlace` before
+  // it is: the grip's corner depends on where the panel is, and the positioner
+  // paints once while it is being constructed. The optional call is that one
+  // paint and nothing else — `place.reflow()` after both exist delivers the
+  // anchor the grip actually starts on.
+  let size: Sizer | undefined;
+
   const place = positioner({
     host,
     app,
@@ -1156,7 +1210,32 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
     announce: (text) => {
       status.textContent = text;
     },
+    onPlace: (at) => size?.anchor(at),
   });
+
+  size = sizer({
+    host,
+    grip: sizeGrip,
+    app,
+    ...(options.window === undefined ? {} : { window: options.window }),
+    ...(options.storage === undefined ? {} : { storage: options.storage }),
+    // Both pass straight through, with the meanings the positioner gives them:
+    // `persist: false` resizes for this session and remembers nothing, and
+    // `resizable: false` is the opt-out that also leaves the grip out of the
+    // panel above.
+    ...(options.persist === undefined ? {} : { persist: options.persist }),
+    ...(options.resizable === undefined ? {} : { resizable: options.resizable }),
+    ...(options.gap === undefined ? {} : { gap: options.gap }),
+    // The clamp has to run again against the box the resize just produced.
+    // See `Positioner.reflow`.
+    reflow: () => place.reflow(),
+    announce: (text) => {
+      status.textContent = text;
+    },
+  });
+  // Now that both exist: hands the grip the corner it is really on, which is
+  // the one thing the construction-time paint above could not.
+  place.reflow();
 
   // The outline over the element a step is about to touch. Its own host
   // element, because the panel's is translated and a transformed ancestor
@@ -1228,6 +1307,22 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
   grip.addEventListener("keydown", (e) => {
     if (e.altKey === true) return;
     place.key(e, true);
+  });
+
+  // A click on the resize grip is the default size back, which is the one jump
+  // a resize has an answer for — unless the click is the tail of a drag, in
+  // which case it belongs to the drag and would otherwise throw away the size
+  // the person had just chosen.
+  sizeGrip.addEventListener("click", () => {
+    if (size?.swallows()) return;
+    size?.reset();
+  });
+  // Bare arrows, here only, exactly as on the move grip: Alt and an arrow is
+  // how the panel MOVES from anywhere in the widget, and it is left to the
+  // wrapper's handler so one press is not acted on twice.
+  sizeGrip.addEventListener("keydown", (e) => {
+    if (e.altKey === true) return;
+    size?.key(e);
   });
 
   form.addEventListener("submit", (e) => {
@@ -2420,6 +2515,15 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
       gear.setAttribute("aria-expanded", "false");
     }
     paintWrap();
+    // The box the clamp is about to measure has just changed: an open panel is
+    // 380 by 520 and a collapsed launcher is a pill, so the free space the
+    // remembered fraction is a fraction OF is different on either side of this
+    // line. Opening a panel wider than the window — which a remembered size
+    // makes ordinary — is the case this catches, and a panel that opened off
+    // the left edge would have no header to grab. Collapsing re-clamps for the
+    // same reason in the other direction: the launcher fits where the panel
+    // did not, so the person's own fraction comes back.
+    place.reflow();
     launcher.setAttribute("aria-expanded", next ? "true" : "false");
     // Focus follows the panel in both directions. A keyboard user who opens a
     // panel and is left on the launcher has to tab back through the whole app
@@ -2446,6 +2550,7 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
     question: questionFor,
     moveTo: place.moveTo,
     position: place.chosen,
+    size: () => size?.chosen() ?? null,
     unmount: () => {
       // Idempotent, and it aborts a run in flight. Unmounting while a commit
       // is pending is the case worth thinking about: the abort stops the loop
@@ -2473,6 +2578,7 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
       // Before the element goes, because the resize listener is on the window
       // and would otherwise outlive the panel it was clamping.
       place.dispose();
+      size?.dispose();
       // The outline has its own host element and its own window listeners, and
       // both would otherwise outlive the panel that drew them.
       spot.dispose();

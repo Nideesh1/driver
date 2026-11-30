@@ -125,6 +125,19 @@ export interface PositionerOptions {
   /** Spoken to a screen reader. A panel that moves silently has moved only
    *  for the people who can see it. */
   announce?: (text: string) => void;
+  /**
+   * Where the panel has just been put, AFTER the clamp — so the fraction handed
+   * over is the one the layout is about to use and not the one the person
+   * chose, which in a window too narrow for the panel are different numbers.
+   *
+   * It exists for the resize grip, which has to sit on the corner the
+   * arithmetic here lets move — the far one from the anchor, which is the
+   * top-left of a bottom-right panel. See `size.ts`. Nothing in this file reads
+   * it back, and it fires on every paint rather than only on a change, because
+   * the alternative is this file deciding what counts as a change on somebody
+   * else's behalf.
+   */
+  onPlace?: (at: Fraction) => void;
 }
 
 export interface Positioner {
@@ -150,6 +163,18 @@ export interface Positioner {
   cycle: () => void;
   /** The chosen position, or null while the stylesheet is still in charge. */
   chosen: () => Fraction | null;
+  /**
+   * Re-apply the position against the box as it is now.
+   *
+   * For when the PANEL changed size rather than the window: the position is a
+   * fraction of the viewport less the panel's own measured width, so a panel
+   * the person has just widened by two hundred pixels has two hundred fewer
+   * pixels of free space to be a fraction of — and the panel that was flush
+   * with the right edge of a narrow window is hanging off the left of it until
+   * this runs. Exactly the window-resize path, reached from the other side; see
+   * `onResize`.
+   */
+  reflow: () => void;
   dispose: () => void;
 }
 
@@ -303,6 +328,14 @@ export function positioner(options: PositionerOptions): Positioner {
     moveTo,
     cycle,
     chosen: () => (chosen ? { ...chosen } : null),
+    reflow: () => {
+      // Never animated, unlike a snap or a keypress. A reflow is a geometry
+      // change the person is making with a pointer right now — their own drag
+      // of the resize grip, their own drag of the window's corner — and a
+      // 160ms ease on `left` during a drag is a panel that trails the hand.
+      snapped = false;
+      paint();
+    },
     dispose: () => {
       disposed = true;
       win.removeEventListener?.("resize", onResize);
@@ -330,6 +363,10 @@ export function positioner(options: PositionerOptions): Positioner {
     // the window puts the panel back where the person left it.
     const fx = m && m.freeW <= 0 ? 0 : at.fx;
     const fy = m && m.freeH <= 0 ? 0 : at.fy;
+    // Before the early return below, not after it: the grip has to know which
+    // corner it is on even in the common case where there is nothing to write
+    // because the stylesheet is still in charge.
+    options.onPlace?.({ fx, fy });
     // Nothing is written while the stylesheet is still in charge and the clamp
     // has nothing to say — that silence is what lets a host app position the
     // panel from its own CSS.

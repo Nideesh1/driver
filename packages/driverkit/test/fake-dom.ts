@@ -204,12 +204,47 @@ export class FakeNode implements ElementLike {
     const vh = this.win?.innerHeight ?? 0;
     const fx = this.style.number("--dk-x", 1);
     const fy = this.style.number("--dk-y", 1);
+    const width = this.#measure("--dk-panel-w", this.size.width, vw);
+    const height = this.#measure("--dk-panel-h", this.size.height, vh);
     return {
-      left: GAP + fx * (vw - GAP * 2 - this.size.width),
-      top: GAP + fy * (vh - GAP * 2 - this.size.height),
-      width: this.size.width,
-      height: this.size.height,
+      left: GAP + fx * (vw - GAP * 2 - width),
+      top: GAP + fy * (vh - GAP * 2 - height),
+      width,
+      height,
     };
+  }
+
+  /**
+   * One axis of the box, mirroring the size rule in `css.ts`:
+   *
+   * ```css
+   * width: min(var(--dk-panel-w), calc(100vw - var(--dk-gap) * 2));
+   * ```
+   *
+   * Modelled rather than stubbed, for the reason the rest of the layout here is
+   * modelled: the panel's position is a fraction of the viewport LESS the
+   * panel's own width, so "a panel somebody widened is still on the screen" is
+   * a claim about this arithmetic. A fake that reported a constant box would
+   * pass against a widget that let a resize push the panel off the left edge.
+   *
+   * Only while the open panel is what is showing. A collapsed widget measures
+   * the launcher, whose box the stylesheet refuses to let anything change, and
+   * a remembered panel width says nothing about it.
+   */
+  #measure(property: string, fallback: number, viewport: number): number {
+    const chosen = this.style.props.get(property);
+    if (chosen === undefined || !this.#open()) return fallback;
+    const px = Number(chosen.replace(/px$/, ""));
+    if (!Number.isFinite(px)) return fallback;
+    return viewport > 0 ? Math.min(px, viewport - GAP * 2) : px;
+  }
+
+  /** Whether the panel rather than the launcher is on screen — the `dk-open`
+   *  class on the wrapper, which is the same thing `css.ts` keys the panel's
+   *  `display` off. */
+  #open(): boolean {
+    const wrap = this.find("dk-wrap")[0];
+    return wrap !== undefined && wrap.className.split(" ").includes("dk-open");
   }
 
   setAttribute(name: string, value: string): void {

@@ -188,11 +188,18 @@ consult.
 | `title` / `greeting` / `placeholder` | app name | header, first transcript line, input placeholder |
 | `open` | `false` | a panel that opens itself is a panel over something the person was reading |
 | `position` / `draggable` / `snapThreshold` / `persist` | CSS / `true` / 72 / `true` | corner or `{x,y}`; dragged position is remembered per app and viewer in `localStorage`, as a fraction of free space |
+| `resizable` | `true` | the grip in the panel's corner. The size is remembered per app and viewer, in pixels, beside the position |
 | `container`, `document`, `window`, `storage`, `AbortController` | the real ones | injected; a design requirement, not a testing shim |
 
 Leave `position` out and the stylesheet decides (`--dk-x` / `--dk-y` / `--dk-gap` on `:host`, bottom-right) — which
 is the only way a host app can place the panel from its own CSS. Passing it writes those properties inline. A
 position the *person* dragged to always beats both.
+
+The size works the same way and has no option at all, deliberately: `--dk-panel-w` / `--dk-panel-h` on `:host`
+(380 / 520) are the default, so an app that wants a wider panel declares it in its own stylesheet. They feed a
+`min()` against the viewport rather than replacing it, so a panel somebody widened on a monitor still fits a
+laptop. The grip sits on whichever corner of the panel can actually move — the far one from where it is anchored —
+and resizes with a drag, with bare arrow keys, or back to the default with a click or Enter.
 
 Every verb that runs appears in the transcript, labelled with its `kind` and what it answered. That visibility is
 what the widget adds over `drive` alone: silent mutation is alarming even when it is right.

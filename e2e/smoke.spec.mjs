@@ -279,6 +279,86 @@ describe("the panel, behaviour nothing else checks", () => {
     );
   });
 
+  test("the grip in the corner resizes the panel, and the size is remembered", async () => {
+    // The claim a fake DOM cannot make. `min(var(--dk-panel-w), calc(100vw -
+    // ...))` is a real stylesheet doing real arithmetic, the grip is absolutely
+    // positioned inside a shadow root, and whether a pointer can actually grab
+    // a 14px box in the corner of a panel is a question about a browser.
+    const panel = page.locator(".dk-panel");
+    await openPanel();
+    const grip = page.locator(".dk-size");
+    assert.equal(await grip.count(), 1, "no resize grip in the panel");
+
+    // The test above left the panel somewhere deliberately awkward, and both
+    // the grip's corner and the gain on its drag depend on where the panel is
+    // -- a panel anchored at 0.8 across spends a fifth of every new pixel on
+    // the far side. So put it in a known corner first, with the keyboard, which
+    // also proves Alt and an arrow still moves the panel now that there is a
+    // second grip in it. Bottom-right is the one the stylesheet starts in.
+    await page.locator(".dk-input").focus();
+    await page.keyboard.press("Alt+ArrowRight");
+    await page.keyboard.press("Alt+ArrowDown");
+    await page.waitForTimeout(400); // the move animation
+    // Which puts the grip on the only corner that can move: the top-left.
+    const corner = (await grip.getAttribute("class")) ?? "";
+    assert.match(corner, /dk-size-l/, `the grip is not on the corner that moves (${corner})`);
+    assert.match(corner, /dk-size-t/, `the grip is not on the corner that moves (${corner})`);
+    const dx = -120;
+    const dy = -80;
+
+    const before = await panel.boundingBox();
+    const press = async (locator, mx, my) => {
+      const from = await locator.boundingBox();
+      await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+      await page.mouse.down();
+      // Two moves for the 4px slop, exactly as the drag above.
+      await page.mouse.move(from.x + from.width / 2 + mx / 2, from.y + from.height / 2 + my / 2, {
+        steps: 8,
+      });
+      await page.mouse.move(from.x + from.width / 2 + mx, from.y + from.height / 2 + my, {
+        steps: 8,
+      });
+      await page.mouse.up();
+      await page.waitForTimeout(100);
+    };
+    await press(grip, dx, dy);
+
+    const after = await panel.boundingBox();
+    const near = (a, b, within, what) =>
+      assert.ok(Math.abs(a - b) <= within, `${what}: ${a} is not within ${within} of ${b}`);
+    near(after.width, before.width + 120, 8, "the panel did not widen by the drag");
+    near(after.height, before.height + 80, 8, "the panel did not grow by the drag");
+    // The anchored edge did not move: the panel grew INTO the screen. That is
+    // the whole reason the grip is on the corner it is on rather than being a
+    // native `resize: both`, which would have grown it away from the pointer.
+    near(after.x + after.width, before.x + before.width, 2, "the anchored edge moved");
+    near(after.y + after.height, before.y + before.height, 2, "the anchored edge moved");
+    // And the corner the pointer grabbed went exactly where the pointer did.
+    near(after.x, before.x + dx, 4, "the grip did not keep up with the pointer");
+    near(after.y, before.y + dy, 4, "the grip did not keep up with the pointer");
+    await shot("06b-resized-by-grip");
+
+    // And it is written down, in the same place and under the same convention
+    // as the position.
+    const stored = await page.evaluate(() => {
+      const key = Object.keys(localStorage).find((k) => k.startsWith("driverkit:widget:size:"));
+      return key === undefined ? null : localStorage.getItem(key);
+    });
+    assert.ok(stored, "the size was not remembered");
+    const { w, h } = JSON.parse(stored);
+    near(w, after.width, 8, "a width was remembered that is not the panel's");
+    near(h, after.height, 8, "a height was remembered that is not the panel's");
+
+    // Back to the default, so what follows sees the panel it expects. A click
+    // on the grip is the reset, and this is also the assertion that the click
+    // the drag above ended in did not already fire it.
+    await grip.click();
+    await page.waitForTimeout(100);
+    const reset = await panel.boundingBox();
+    near(reset.width, 380, 2, "a click on the grip did not reset the width");
+    near(reset.height, 520, 2, "a click on the grip did not reset the height");
+  });
+
   test("the settings view opens, and Clear conversation empties the transcript", async () => {
     // The drag above pressed the gear, which also toggles the settings view.
     // Get back to a known state rather than assuming which way it left it.
