@@ -161,11 +161,17 @@ function settle(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
-/** Every line of the transcript, as text. */
+/** Every line of the transcript, as text — each line's WHOLE subtree.
+ *
+ *  A restored model line is formatted: `widget.ts` renders the model's prose
+ *  as markdown, so its words live in the element nodes beneath the line and
+ *  the line element's own `textContent` is empty. This used to read only the
+ *  direct children of the log, which would have quietly stopped seeing the one
+ *  thing these tests are about. */
 function transcript(host: FakeNode): string {
   return host
     .one("dk-log")
-    .children.map((c) => c.textContent ?? "")
+    .children.map((c) => c.all().map((n) => n.textContent ?? "").join(""))
     .join("\n");
 }
 

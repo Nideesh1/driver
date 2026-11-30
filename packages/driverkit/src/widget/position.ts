@@ -138,6 +138,24 @@ export interface PositionerOptions {
    * else's behalf.
    */
   onPlace?: (at: Fraction) => void;
+  /**
+   * Any other classes the host element should carry, asked for on every paint.
+   *
+   * This file owns `host.className` — it writes the whole string, because
+   * three separate edits to one `className` is three chances for one of them
+   * to drop another's class, which is the same argument `widget.ts` makes
+   * about the wrapper's open/busy/settings flags. That ownership is also the
+   * problem, which is why this is a function and not a string: the theme class
+   * it exists for is a setting somebody can change at any moment, and this
+   * file must not be holding a stale copy of it. Asked at paint time, every
+   * time, it cannot be stale.
+   *
+   * Space-separated, or empty for none. Pulled rather than pushed because a
+   * paint happens on paths the caller does not know about — a window resize, a
+   * snap settling — and a caller that had to notify this file of a change
+   * would have to notify it from inside those.
+   */
+  classes?: () => string;
 }
 
 export interface Positioner {
@@ -352,7 +370,10 @@ export function positioner(options: PositionerOptions): Positioner {
   }
 
   function paint(): void {
-    host.className = `dk-host${dragging ? " dk-dragging" : ""}${snapped ? " dk-snap" : ""}`;
+    const extra = options.classes?.() ?? "";
+    host.className =
+      `dk-host${extra === "" ? "" : ` ${extra}`}` +
+      `${dragging ? " dk-dragging" : ""}${snapped ? " dk-snap" : ""}`;
     const at = chosen ?? fromCss;
     if (!at || !host.style) return;
     const m = measure();

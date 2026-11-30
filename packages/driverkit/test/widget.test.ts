@@ -17,7 +17,7 @@ import type { Think, ThinkInput } from "../src/agent/types.ts";
 import { runControls } from "../src/agent/control.ts";
 import type { RunControlsOptions } from "../src/agent/control.ts";
 import type { RunControls } from "../src/agent/types.ts";
-import { COMMIT_ASK_ABOVE, PANEL_TITLE, mountWidget, settingsKey, sizeKey, storageKey } from "../src/widget/index.ts";
+import { COMMIT_ASK_ABOVE, PANEL_TITLE, SPEEDS, THEMES, mountWidget, settingsKey, sizeKey, storageKey } from "../src/widget/index.ts";
 import { DEFAULT_H, DEFAULT_W, MIN_H, MIN_W } from "../src/widget/size.ts";
 import { CSS } from "../src/widget/css.ts";
 import type { Position, WidgetOptions } from "../src/widget/index.ts";
@@ -3652,4 +3652,156 @@ test("the panel never claims there is nobody to ask, because a mounted panel is 
   widget.unmount();
   await open;
   assert.deepEqual(answers, [{ answered: false }]);
+});
+
+// ---- the model's prose, formatted ----------------------------------------
+
+test("a reply with markdown in it arrives formatted, and the asterisks are gone", async () => {
+  // The whole complaint this answers: the transcript wrote every line with
+  // `textContent`, so a reply with structure in it arrived as literal
+  // asterisks, hashes and backticks. The grammar is tested in
+  // `markdown.test.ts`; this is the wiring -- that the model's line, and only
+  // the model's line, goes through it.
+  const app = contacts();
+  const { widget, host } = panel(app.driver, [
+    { text: "**Two** matched:\n\n- Acme\n- Acme Ltd\n\nRun `accept-selected` next." },
+  ]);
+
+  await ask(host, "which companies?");
+
+  const log = host.one("dk-log");
+  assert.equal(log.all().filter((n) => n.tag === "strong").length, 1);
+  assert.equal(log.all().filter((n) => n.tag === "li").length, 2);
+  assert.equal(log.all().filter((n) => n.tag === "code").length, 1);
+  const said = log.all().map((n) => n.textContent ?? "").join("");
+  assert.match(said, /Two matched/);
+  assert.doesNotMatch(said, /\*\*/, "the asterisks survived as text");
+  assert.doesNotMatch(said, /`/, "the backticks survived as text");
+  widget.unmount();
+});
+
+test("the person's own words are NOT formatted, because they typed them", async () => {
+  // The other half of the trust boundary, and the half that would be a bug in
+  // the opposite direction: somebody who types a sentence with an asterisk in
+  // it meant the asterisk. The model's prose is formatted because it was
+  // written to be read as a document; a person's message is a quotation.
+  const app = contacts();
+  const { widget, host } = panel(app.driver, [{ text: "done" }]);
+
+  await ask(host, "find **every** contact");
+
+  const you = host.one("dk-you");
+  assert.equal(you.textContent, "find **every** contact");
+  assert.equal(you.children.length, 0, "the person's line was parsed");
+  widget.unmount();
+});
+
+test("a hostile reply reaches the panel as text and not as elements", async () => {
+  // The end-to-end version of `markdown.test.ts`'s corpus, through a real
+  // mounted panel, because the thing being protected is the HOST PAGE: this
+  // text came from a model that had just read the app's own rows, so a contact
+  // whose company field is an `<img onerror>` is the delivery mechanism and
+  // needs no attacker near this code.
+  const app = contacts();
+  const payload = `<img src=x onerror="alert(1)"> and [click](javascript:alert(2))`;
+  const { widget, host } = panel(app.driver, [{ text: payload }]);
+
+  await ask(host, "what is in the company field?");
+
+  const log = host.one("dk-log");
+  for (const tag of ["img", "script", "iframe", "a"]) {
+    assert.equal(log.all().filter((n) => n.tag === tag).length, 0, `an <${tag}> was created`);
+  }
+  for (const node of log.all()) {
+    for (const name of node.attrs.keys()) assert.doesNotMatch(name, /^on/i);
+  }
+  // Visible, not swallowed: a reply with a hole in it is its own bug.
+  assert.match(log.all().map((n) => n.textContent ?? "").join(""), /<img src=x onerror=/);
+  widget.unmount();
+});
+
+test("a fenced block gets a copy button only when the host can copy", async () => {
+  const app = contacts();
+  const copied: string[] = [];
+  const reply = "```js\nconst a = 1;\n```";
+  const withClip = panel(app.driver, [{ text: reply }], {
+    clipboard: (text) => copied.push(text),
+  });
+  await ask(withClip.host, "show me");
+  const button = withClip.host.find("dk-md-copy");
+  assert.equal(button.length, 1);
+  button[0]!.dispatch("click");
+  assert.deepEqual(copied, ["const a = 1;"]);
+  withClip.widget.unmount();
+
+  // No way to copy, no button. There is no `navigator` in this process, so the
+  // default reach finds nothing, which is the same answer an insecure origin
+  // gives in a browser.
+  const without = panel(app.driver, [{ text: reply }]);
+  await ask(without.host, "show me");
+  assert.equal(without.host.find("dk-md-copy").length, 0);
+  assert.equal(without.host.find("dk-md-pre").length, 1, "the code itself went missing");
+  without.widget.unmount();
+});
+
+// ---- theme ---------------------------------------------------------------
+
+test("the theme is a class on the host element, and it does not disturb the position classes", () => {
+  const app = contacts();
+  const storage = new FakeStorage();
+  const { widget, host } = panel(app.driver, [], { storage });
+
+  // Through a function, not read off `host` directly: `assert.equal` narrows
+  // the property it is given, and the narrowed type of a string compared
+  // against a literal is that literal -- so the next read of it would not
+  // typecheck. A getter is read fresh each time, which is also what a class
+  // the positioner repaints actually is.
+  const classes = (): string[] => host.className.split(" ");
+
+  // Nothing chosen: no class, and `css.ts`'s `prefers-color-scheme` block is
+  // what answers. "Follow the system" is the absence of a class rather than a
+  // third palette.
+  assert.deepEqual(classes(), ["dk-host"]);
+
+  host.one("dk-gear").dispatch("click");
+  const themes = host.find("dk-speed").slice(SPEEDS.length);
+  assert.equal(themes.length, THEMES.length);
+  const dark = themes[THEMES.findIndex((t) => t.id === "dark")]!;
+  dark.dispatch("click");
+
+  assert.deepEqual(classes(), ["dk-host", "dk-dark"]);
+  assert.equal(dark.attrs.get("aria-checked"), "true");
+  // And the positioner still owns the string: a drag has to be able to add its
+  // own class without either of them dropping the other's.
+  dragBy(host.one("dk-move"), -200, -100);
+  assert.ok(classes().includes("dk-dark"), host.className);
+  assert.ok(classes().includes("dk-host"), host.className);
+
+  themes[THEMES.findIndex((t) => t.id === "light")]!.dispatch("click");
+  assert.ok(classes().includes("dk-light"), host.className);
+  assert.ok(!classes().includes("dk-dark"), host.className);
+  widget.unmount();
+});
+
+test("the theme is remembered the way the pace is, in the settings key", () => {
+  // Through `loadJson`/`saveJson` and the one settings key, deliberately: that
+  // is the only storage mechanism in this package, because two of them would
+  // be two places to get the try/catch wrong. See `settings.ts`.
+  const app = contacts();
+  const storage = new FakeStorage();
+  const first = panel(app.driver, [], { storage });
+  first.host.one("dk-gear").dispatch("click");
+  first.host.find("dk-speed").slice(SPEEDS.length)[THEMES.findIndex((t) => t.id === "dark")]!
+    .dispatch("click");
+  first.widget.unmount();
+
+  assert.match(storage.items.get(settingsKey("Contacts")) ?? "", /"theme":"dark"/);
+
+  const back = panel(app.driver, [], { storage });
+  assert.deepEqual(
+    back.host.className.split(" "),
+    ["dk-host", "dk-dark"],
+    "the remembered theme was not applied at mount",
+  );
+  back.widget.unmount();
 });

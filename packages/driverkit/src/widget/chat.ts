@@ -386,7 +386,12 @@ export function replayLines(record: SavedChat): Array<{ className: string; text:
     if (turn.role === "user") {
       out.push({ className: "dk-you", text: firstPart(turn.text) });
     } else if (turn.role === "assistant") {
-      if (turn.text) out.push({ className: "dk-said", text: turn.text });
+      // `dk-me`, which is the class a LIVE assistant line gets and the one the
+      // stylesheet actually has a rule for. It read `dk-said` for a while, and
+      // no rule in `css.ts` has ever mentioned that — so a restored
+      // transcript's model prose came back unstyled, and now that `widget.ts`
+      // formats that one line it would have come back unformatted too.
+      if (turn.text) out.push({ className: "dk-me", text: turn.text });
       for (const call of turn.calls ?? []) {
         out.push({ className: "dk-step dk-step-done", text: call.name });
       }

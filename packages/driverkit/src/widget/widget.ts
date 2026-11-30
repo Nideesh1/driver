@@ -90,15 +90,18 @@ import { defaultStorage, positioner } from "./position.ts";
 import type { Fraction, Position } from "./position.ts";
 import { sizer } from "./size.ts";
 import type { Size, Sizer } from "./size.ts";
+import { renderMarkdown } from "./markdown.ts";
 import {
   SPEEDS,
+  THEMES,
   defaults as defaultSettings,
   load as loadSettings,
   nearestSpeed,
   pace as clampPace,
   save as saveSettings,
+  themeClass,
 } from "./settings.ts";
-import type { Settings } from "./settings.ts";
+import type { Settings, Theme } from "./settings.ts";
 
 /**
  * How the panel gets a control surface, which is `runControls` by default.
@@ -295,6 +298,26 @@ export interface WidgetOptions
    * position beats `position`: the person was looking at their own screen.
    */
   resizable?: boolean;
+  /**
+   * Put a fenced code block's text on the clipboard, for the Copy button above
+   * each one.
+   *
+   * Injected rather than reached for, like `document`, `window` and
+   * `AbortController` above and for the same reason: a module that can only
+   * run in a browser can only be verified in a browser. The default is a
+   * guarded reach for `navigator.clipboard.writeText`, so an app that passes
+   * nothing gets the button wherever the browser will honour it — which is not
+   * everywhere. `navigator.clipboard` is absent on an insecure origin, and a
+   * host app that has its own notion of copying (a toast, a fallback for old
+   * Safari, a permission prompt of its own) can hand that in here instead.
+   *
+   * **When there is no way to copy, there is no button.** Not a disabled one
+   * and not a live one that silently fails — the standing argument in `css.ts`
+   * is that a control which does nothing is a control people learn to ignore,
+   * and the Pause button is only disabled-rather-than-absent because somebody
+   * should be able to see that pausing is a thing this panel does.
+   */
+  clipboard?: (text: string) => void;
   /** How close to a corner a drop has to be to land in it, in pixels. Default
    *  72. 0 switches snapping off. */
   snapThreshold?: number;
@@ -589,6 +612,39 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
   // is a mount option and nothing else, and it is not remembered.
   const askAbove =
     options.commitAskAbove === undefined ? COMMIT_ASK_ABOVE : options.commitAskAbove;
+
+  /**
+   * How a code block gets copied, or undefined when it cannot be.
+   *
+   * Resolved once, here, rather than at every click, so the Copy button's
+   * presence is decided by one answer and cannot differ between two code
+   * blocks in one transcript. Reaching for the global is inside a try because
+   * touching `navigator` is itself what throws in some sandboxed frames — the
+   * same shape as `defaultStorage()` and `defaultSession()`, which wrap the
+   * reach and not only the call.
+   *
+   * `void` on the promise deliberately: `writeText` rejects when the document
+   * is not focused, and an unhandled rejection out of a chat panel's button
+   * does not belong in the host app's console. The button says what happened,
+   * which is the only report anybody needed.
+   */
+  const clip: ((text: string) => void) | undefined = (() => {
+    if (options.clipboard) return options.clipboard;
+    try {
+      // The object and not the method: `writeText` is a method on
+      // `Clipboard` and throws an illegal-invocation if it is called detached
+      // from it, which is the kind of bug that only shows up in the browser.
+      const board = (globalThis as {
+        navigator?: { clipboard?: { writeText?: (text: string) => Promise<void> } };
+      }).navigator?.clipboard;
+      if (!board?.writeText) return undefined;
+      return (text: string) => {
+        void Promise.resolve(board.writeText!(text)).catch(() => {});
+      };
+    } catch {
+      return undefined;
+    }
+  })();
 
   const host = doc.createElement("div");
   // A class on the host element, in the light DOM, because the positioning
@@ -889,6 +945,43 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
     );
     settingsView.appendChild(rememberRow);
   }
+
+  /**
+   * Light, dark, or follow the system — the one setting in this view that is
+   * purely about looking at the thing.
+   *
+   * A pill radio group, reusing the speed row's `.dk-speeds`/`.dk-speed`
+   * classes rather than growing a second control vocabulary for a second
+   * three-way choice. Three labelled buttons for the reason the speeds are
+   * four labelled buttons and not a slider: a radio group in a shadow root is
+   * reachable with a keyboard and announces itself, and a custom-styled
+   * `<select>` manages that only if somebody stays careful about it forever.
+   *
+   * Last of the preferences and above the destructive row, which is where the
+   * cosmetic one belongs: somebody comes to this view to slow the agent down
+   * far more often than to recolour it.
+   */
+  const themeRow = setRow(
+    "Theme",
+    "System follows the light or dark setting of your computer, which is what this panel has " +
+      "always done. Choose Light or Dark if this app does not follow it — a white panel on a " +
+      "dark app is the case your system setting cannot see. This app can still override the " +
+      "colours from its own stylesheet, and if it does, it wins.",
+  );
+  const themes = el("div", "dk-speeds");
+  themes.setAttribute("role", "radiogroup");
+  themes.setAttribute("aria-label", "Theme");
+  const themeButtons = THEMES.map((entry) => {
+    const button = el("button", "dk-speed");
+    button.textContent = entry.label;
+    button.setAttribute("type", "button");
+    button.setAttribute("role", "radio");
+    button.addEventListener("click", () => setTheme(entry.id));
+    themes.appendChild(button);
+    return { theme: entry.id, button };
+  });
+  themeRow.appendChild(themes);
+  settingsView.appendChild(themeRow);
 
   /**
    * Clear the conversation: the destructive option, in the one place a person
@@ -1211,6 +1304,13 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
       status.textContent = text;
     },
     onPlace: (at) => size?.anchor(at),
+    // The theme, as a class on the host element, because `css.ts` redefines
+    // the palette with `:host(.dk-dark)` and a shadow tree can read nothing
+    // about the outside world except the host element's own classes. Pulled by
+    // the positioner on every paint rather than written from here, because
+    // that file owns this element's `className` — see `PositionerOptions
+    // .classes`.
+    classes: () => themeClass(settings.theme),
   });
 
   size = sizer({
@@ -1356,6 +1456,10 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
   });
 
   paintSpeeds();
+  // The buttons only. The host element's class is already right: the
+  // positioner painted it while it was being constructed, and `classes` read
+  // the remembered setting then.
+  paintTheme();
   show("running");
   // Before `options.open`, so a panel told to start open starts open with its
   // conversation already in it rather than appearing empty and then filling.
@@ -1608,7 +1712,7 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
       },
       onSay: ({ text: prose }) => {
         if (era !== mine) return;
-        say("dk-me", prose);
+        sayProse(prose);
         liveTurns?.push({ role: "assistant", text: prose });
         // The model's own words are the half of a transcript a person would
         // most miss, and a run can be many steps away from its next write.
@@ -2172,6 +2276,33 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
     return post(line);
   }
 
+  /**
+   * The MODEL's words, and the only line in the transcript that is formatted.
+   *
+   * The split is the whole of the trust boundary, so it is worth naming which
+   * side each line of this panel is on. The model's prose is the one thing in
+   * here that was written to be read as a document — it has lists in it, and
+   * names of things that want to be monospaced, and sometimes a block of
+   * code — and it is also the one thing in here that an attacker can influence,
+   * by way of whatever the app's own rows happen to contain. Everything else
+   * stays on `say` and stays `textContent`:
+   *
+   *   - the person's own messages, because what somebody typed should appear as
+   *     they typed it and nobody wants their asterisks eaten;
+   *   - the notes, because this panel wrote those and formatting its own
+   *     sentences would let a model's prose be mistaken for them;
+   *   - the step rows, because a verb's name is a verb's name.
+   *
+   * See `markdown.ts` for why formatting that one line costs nothing in
+   * safety: it builds element nodes and never an HTML string, so there is no
+   * markup stage for a payload to survive.
+   */
+  function sayProse(text: string): ElementLike {
+    const line = el("div", "dk-me dk-md");
+    renderMarkdown(doc!, line, text, { ...(clip ? { copy: clip } : {}) });
+    return post(line);
+  }
+
   /** Put one element in the transcript, and remember that it is in there.
    *  Everything that appends to the log goes through here, because a line that
    *  skipped it would be a line "clear conversation" could not clear — which
@@ -2278,7 +2409,14 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
     messages = closeDangling(found.messages, found.inFlight);
     conversed = found.conversed;
 
-    for (const line of replayLines(found)) say(line.className, line.text);
+    // A restored assistant line is the model's prose and is formatted like a
+    // live one. It has to be: a reply read before a reload and the same reply
+    // read after it must not be two different-looking things, or somebody will
+    // reasonably conclude the restored one is a degraded copy.
+    for (const line of replayLines(found)) {
+      if (line.className === "dk-me") sayProse(line.text);
+      else say(line.className, line.text);
+    }
     for (const line of restoredLines(found)) say("dk-note", line);
 
     // Rewritten at once, with the dangling calls now answered and `inFlight`
@@ -2429,6 +2567,23 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
     const now = nearestSpeed(settings.pace);
     for (const { speed, button } of speedButtons) {
       button.setAttribute("aria-checked", speed.id === now.id ? "true" : "false");
+    }
+  }
+
+  function setTheme(next: Theme): void {
+    settings.theme = next;
+    paintTheme();
+    // Through the positioner's own paint, not by writing `host.className` from
+    // here: that file owns the string and a second writer is how one of the
+    // two drops the other's class. `reflow` is the paint that is not about a
+    // position having changed, which is exactly this case.
+    place.reflow();
+    remember();
+  }
+
+  function paintTheme(): void {
+    for (const { theme, button } of themeButtons) {
+      button.setAttribute("aria-checked", theme === settings.theme ? "true" : "false");
     }
   }
 

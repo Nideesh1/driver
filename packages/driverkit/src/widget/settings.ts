@@ -61,6 +61,48 @@ export interface Settings {
    * cautious default is one level up, where the app decides.
    */
   rememberChat: boolean;
+  /**
+   * Light, dark, or whatever the person's system asks for.
+   *
+   * `"system"` is the default and it is what the panel has always done — see
+   * the `prefers-color-scheme` block in `css.ts`. The reason there is a
+   * control at all is the one case that query cannot see: an app with its own
+   * light/dark switch that does not follow the system leaves this panel in the
+   * opposite scheme to the page it is welded to the corner of, and no media
+   * query can tell. The person looking at that has no way to fix it from here,
+   * and "retheme it with custom properties from your own stylesheet" is an
+   * answer for the app's author, not for them.
+   *
+   * Per viewer and remembered beside the rest, like the pace: which scheme
+   * somebody wants to read in is a statement about this person at this
+   * machine. It is deliberately NOT a mount option, and that asymmetry is the
+   * point — an app that wants the panel in its own colours already has the
+   * hook that fits, which is setting the custom properties on the host element
+   * from its own CSS, and those beat this control because an app's branding is
+   * not a viewer's preference. See the header of `css.ts`.
+   */
+  theme: Theme;
+}
+
+/** The three states of the theme control. `"system"` is the absence of a
+ *  choice rather than a third palette, which is exactly how `css.ts` renders
+ *  it: as the absence of a class. */
+export type Theme = "system" | "light" | "dark";
+
+/** The three, in the order they are offered. System last: it is the default,
+ *  and the group reads best when the two concrete answers come first and the
+ *  "whatever you already decided elsewhere" one closes it. */
+export const THEMES: ReadonlyArray<{ id: Theme; label: string }> = [
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+  { id: "system", label: "System" },
+];
+
+/** The class `css.ts` keys the palette off, written on the widget's own host
+ *  element. Empty for `"system"`, which is what makes following the system the
+ *  absence of a class rather than a third set of rules to keep in step. */
+export function themeClass(theme: Theme): string {
+  return theme === "light" ? "dk-light" : theme === "dark" ? "dk-dark" : "";
 }
 
 /**
@@ -107,6 +149,7 @@ export function defaults(confirmCommits: boolean): Settings {
     stepMode: false,
     confirmCommits,
     rememberChat: true,
+    theme: "system",
   };
 }
 
@@ -148,6 +191,12 @@ export function load(
       ...(typeof s.stepMode === "boolean" ? { stepMode: s.stepMode } : {}),
       ...(typeof s.confirmCommits === "boolean" ? { confirmCommits: s.confirmCommits } : {}),
       ...(typeof s.rememberChat === "boolean" ? { rememberChat: s.rememberChat } : {}),
+      // Checked against the three rather than cast, for the reason the whole
+      // function folds field by field: a stored blob is whatever an older — or
+      // a newer — build of this widget wrote, and an unrecognised string
+      // reaching `themeClass` would put an unknown class on the host element
+      // and leave the panel in no palette at all.
+      ...(THEMES.some((t) => t.id === s.theme) ? { theme: s.theme as Theme } : {}),
     } satisfies Partial<Settings>;
   });
   return { ...base, ...(stored ?? {}) };

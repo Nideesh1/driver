@@ -11,8 +11,21 @@ export { CSS, SPOT_CSS } from "./css.ts";
 // "reset the panel" button needs to know what to clear, and guessing at
 // somebody else's localStorage key is how that button goes stale. `SPEEDS` so
 // a host can name the same speeds in its own help text.
-export { SPEEDS, settingsKey } from "./settings.ts";
-export type { Settings } from "./settings.ts";
+// `THEMES` alongside `SPEEDS`, for the same reason and with one more: `Theme`
+// is a field of the exported `Settings`, so it HAS to be out here or the
+// declaration this package publishes names a type a consumer cannot resolve.
+export { SPEEDS, THEMES, settingsKey } from "./settings.ts";
+export type { Settings, Theme } from "./settings.ts";
+// The two halves of link safety, exported because a host app that renders the
+// model's prose anywhere of its own — a toast, an email, its own activity log
+// — faces exactly the question `safeHref` answers, and a second allowlist
+// written from memory is how the second one ends up with `data:` in it.
+// `renderMarkdown` goes beside it so that formatting the model's words is one
+// function call rather than an invitation to reach for a parser and a
+// sanitiser; `markdown.ts` is the argument for why that pair is the thing to
+// avoid.
+export { LINK_SCHEMES, renderMarkdown, safeHref } from "./markdown.ts";
+export type { MarkdownOptions } from "./markdown.ts";
 // `storageKey` is exported because a host app that offers a "reset the panel"
 // button needs to know what to clear, and guessing at somebody else's
 // localStorage key is how that button goes stale. The rest of `position.ts` is
