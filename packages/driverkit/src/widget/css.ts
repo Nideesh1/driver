@@ -501,6 +501,7 @@ button { font: inherit; color: inherit; cursor: pointer; }
   border-radius: 5px;
 }
 .dk-md-copy:hover { color: var(--dk-fg); background: var(--dk-bg); }
+
 /* WRAPPED AND NEVER SCROLLED, and the trade stated out loud. \`pre-wrap\`
    breaks at the code's own whitespace first; \`break-word\` breaks inside a
    token only when it could not fit a line of its own, which at 280px a
@@ -533,6 +534,25 @@ button { font: inherit; color: inherit; cursor: pointer; }
   color: var(--dk-dim);
 }
 .dk-md-hr { border: 0; border-top: 1px solid var(--dk-line); }
+
+/* COPY THIS REPLY. Always visible, never on hover: a hover-only control does
+   not exist on a phone, and this panel has a 280px floor because it is
+   expected to be on one. Sized and coloured as \`.dk-md-copy\` so the two
+   copy buttons in a reply read as one idea, and on a line of its own at the
+   start of the column -- an 11px dim word under the prose, far from the form's
+   Send and from nothing else pressable. \`margin-top\` beats the \`.dk-md > * +
+   *\` rule's 7px down to 4, since a label is not another block. */
+.dk-copy {
+  border: 0;
+  background: none;
+  color: var(--dk-dim);
+  font-size: 11px;
+  padding: 2px 5px;
+  margin-left: -5px;
+  border-radius: 5px;
+}
+.dk-md > * + .dk-copy { margin-top: 4px; }
+.dk-copy:hover { color: var(--dk-fg); background: var(--dk-you); }
 
 /* The step list. A person watching an agent move their own screen needs to
    see what it did -- silent mutation is alarming even when it is correct --
@@ -689,6 +709,17 @@ button { font: inherit; color: inherit; cursor: pointer; }
   margin-top: 2px;
 }
 .dk-clear:hover { background: color-mix(in srgb, var(--dk-commit) 10%, transparent); }
+/* "Copy conversation": the neutral twin of \`.dk-clear\` above, in the same
+   place and the same shape, because they are the same kind of decision about
+   the same thing. No colour: it takes nothing away. */
+.dk-copyall {
+  align-self: flex-start;
+  border: 1px solid var(--dk-line);
+  background: var(--dk-you);
+  border-radius: 8px;
+  padding: 7px 14px;
+  margin-top: 2px;
+}
 .dk-done {
   align-self: flex-start;
   border: 1px solid var(--dk-line);

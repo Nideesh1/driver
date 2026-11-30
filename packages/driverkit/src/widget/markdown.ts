@@ -217,8 +217,51 @@ export interface MarkdownOptions {
    * in it on plain HTTP. **When it is absent no button is drawn at all**,
    * which is the honest version of the same fact — see the standing argument
    * in `css.ts` about controls that silently do nothing.
+   *
+   * It may return a promise, and `writeText` does: a refusal arrives as a
+   * rejection and not as a throw, so a copy button that only watched for a
+   * throw said "Copied" over a write that never landed. See `tryCopy`, which
+   * is what every button in this package presses through.
    */
-  copy?: (text: string) => void;
+  copy?: (text: string) => unknown;
+}
+
+/**
+ * Copy, and tell the caller whether it actually happened.
+ *
+ * **The reason this is a function and not four lines at each button.** A
+ * clipboard write fails in two different shapes: `navigator.clipboard` can
+ * throw synchronously, and `writeText` REJECTS when the document is not
+ * focused or the permission was declined. A button that wrapped the call in a
+ * `try` caught the first and reported success for the second — which is the
+ * one failure mode worth more than the feature, because a person who was told
+ * "Copied" pastes stale clipboard content into an issue and never learns that
+ * this panel was the liar.
+ *
+ * `report` is called exactly once, and the rejection is consumed here, so no
+ * unhandled rejection from a chat panel's button reaches the host app's
+ * console. An injected `copy` that returns nothing is reported as a success
+ * immediately, which is the only honest answer about a function that told us
+ * nothing.
+ */
+export function tryCopy(
+  copy: (text: string) => unknown,
+  text: string,
+  report: (ok: boolean) => void,
+): void {
+  let out: unknown;
+  try {
+    out = copy(text);
+  } catch {
+    report(false);
+    return;
+  }
+  const then = (out as PromiseLike<void> | null)?.then;
+  if (typeof then === "function") {
+    then.call(out as PromiseLike<void>, () => report(true), () => report(false));
+    return;
+  }
+  report(true);
 }
 
 /** Every element tag this file will ever create. Exported so the safety test
@@ -559,15 +602,14 @@ function codeBlock(ctx: Ctx, language: string, code: string): ElementLike {
       button.textContent = "Copy";
       button.addEventListener("click", () => {
         // A clipboard write can be refused — a document without focus, a
-        // permission the person declined — and a rejected promise out of a
-        // click handler must not reach the host app's console as an unhandled
-        // rejection from a chat panel. The button says what happened instead.
-        try {
-          copy(code);
-          button.textContent = "Copied";
-        } catch {
-          button.textContent = "Press to select";
-        }
+        // permission the person declined — and `tryCopy` is what tells the two
+        // outcomes apart, including the refusal that arrives as a rejection
+        // rather than a throw. The button says which one happened; a button
+        // that said "Copied" either way would be the worst version of this
+        // feature.
+        tryCopy(copy, code, (ok) => {
+          button.textContent = ok ? "Copied" : "Press to select";
+        });
       });
       head.appendChild(button);
     }

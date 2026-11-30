@@ -45,7 +45,14 @@ const MID_COMMIT = {
   inFlight: { verb: "accept-selected", phase: "sent" },
   messages: [
     { role: "user", text: "accept the pending Grayson Robotics contacts" },
-    { role: "assistant", text: "There are 3,412. Accepting them now." },
+    {
+      // Markdown on purpose, and the fence as well as the bold: the renderer
+      // consumes both on the way in, so the assertions below about what is on
+      // SCREEN and what lands on the CLIPBOARD are two different strings out
+      // of this one. See "the reply's own Copy button".
+      role: "assistant",
+      text: "There are **3,412**. Accepting them now.\n\n```sql\nselect count(*) from contacts\n```",
+    },
     { role: "assistant", calls: [{ id: "c1", name: "accept-selected", args: {} }] },
   ],
 };
@@ -57,7 +64,14 @@ test("a reload mid-commit, in a real browser", async (t) => {
   // not a download this test would otherwise require.
   const browser = await chromium.launch({ channel: "chrome" });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  // A context rather than a bare page, for the clipboard permission: the copy
+  // assertions below are about what `navigator.clipboard` actually holds, and
+  // Chromium refuses `writeText` without the grant.
+  const context = await browser.newContext({
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
+  t.after(() => context.close());
+  const page = await context.newPage();
   const url = `${demo.base}/examples/contacts/app/`;
 
   await page.goto(url, { waitUntil: "domcontentloaded" });
@@ -100,6 +114,49 @@ test("a reload mid-commit, in a real browser", async (t) => {
   await t.test("the conversation itself came back", () => {
     assert.match(log, /accept the pending Grayson Robotics contacts/);
     assert.match(log, /There are 3,412\./);
+  });
+
+  await t.test("the reply's own Copy button pastes the markdown, not the rendered text", async () => {
+    /**
+     * The per-reply affordance, in the only place a browser can see it without
+     * a model: a restored assistant turn renders through the same `sayProse`
+     * a live one does.
+     *
+     * The two assertions are the whole design. What is on SCREEN has lost the
+     * markdown -- no asterisks, no fence -- because `markdown.ts` builds
+     * element nodes. What is on the CLIPBOARD has all of it, because the
+     * source string is kept at render time rather than read back off the DOM.
+     */
+    assert.doesNotMatch(log, /\*\*/, "the renderer left the bold markers on screen");
+    assert.doesNotMatch(log, /```/, "the renderer left the fence on screen");
+
+    const copy = page.locator(".dk-copy");
+    assert.equal(await copy.count(), 1, "one Copy button per reply, always visible");
+    await copy.click();
+    const pasted = await page.evaluate(() => navigator.clipboard.readText());
+    assert.equal(
+      pasted,
+      "There are **3,412**. Accepting them now.\n\n```sql\nselect count(*) from contacts\n```",
+    );
+    assert.equal((await copy.innerText()).trim(), "Copied");
+
+    // And it survives the floor. 280px is the narrowest `size.ts` allows, and
+    // a label that pushed the transcript into a horizontal scroll there would
+    // be an affordance that cost more than it gave.
+    await page.evaluate(() => {
+      document.querySelector(".dk-host").style.setProperty("--dk-panel-w", "280px");
+    });
+    const fits = await page.evaluate(() => {
+      const log = document.querySelector(".dk-host").shadowRoot.querySelector(".dk-log");
+      const button = log.querySelector(".dk-copy").getBoundingClientRect();
+      const box = log.getBoundingClientRect();
+      return {
+        overflow: log.scrollWidth - log.clientWidth,
+        spill: Math.round(button.right - box.right),
+      };
+    });
+    assert.equal(fits.overflow, 0, "the transcript scrolls sideways at 280px");
+    assert.ok(fits.spill < 0, `the Copy button hangs off the column by ${fits.spill}px`);
   });
 
   await t.test("a cleared conversation does not come back from a reload", async () => {

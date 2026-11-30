@@ -24,7 +24,12 @@ export type { Settings, Theme } from "./settings.ts";
 // function call rather than an invitation to reach for a parser and a
 // sanitiser; `markdown.ts` is the argument for why that pair is the thing to
 // avoid.
-export { LINK_SCHEMES, renderMarkdown, safeHref } from "./markdown.ts";
+// `tryCopy` for the same reason one step on: a host that passes `copy` to
+// `renderMarkdown` faces the two shapes a clipboard failure comes in -- a
+// throw and a REJECTION -- and the version written from memory catches the
+// first and reports success for the second, which is a panel that says
+// "Copied" over a clipboard that did not move.
+export { LINK_SCHEMES, renderMarkdown, safeHref, tryCopy } from "./markdown.ts";
 export type { MarkdownOptions } from "./markdown.ts";
 // `storageKey` is exported because a host app that offers a "reset the panel"
 // button needs to know what to clear, and guessing at somebody else's

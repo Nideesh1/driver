@@ -90,7 +90,7 @@ import { defaultStorage, positioner } from "./position.ts";
 import type { Fraction, Position } from "./position.ts";
 import { sizer } from "./size.ts";
 import type { Size, Sizer } from "./size.ts";
-import { renderMarkdown } from "./markdown.ts";
+import { renderMarkdown, tryCopy } from "./markdown.ts";
 import {
   SPEEDS,
   THEMES,
@@ -299,8 +299,9 @@ export interface WidgetOptions
    */
   resizable?: boolean;
   /**
-   * Put a fenced code block's text on the clipboard, for the Copy button above
-   * each one.
+   * Put text on the clipboard: the Copy button above each fenced code block,
+   * the one under each of the model's replies, and "Copy conversation" in the
+   * settings view.
    *
    * Injected rather than reached for, like `document`, `window` and
    * `AbortController` above and for the same reason: a module that can only
@@ -316,8 +317,18 @@ export interface WidgetOptions
    * is that a control which does nothing is a control people learn to ignore,
    * and the Pause button is only disabled-rather-than-absent because somebody
    * should be able to see that pausing is a thing this panel does.
+   *
+   * It may return a promise and the default does, because that is the only way
+   * a refusal can be reported: `writeText` rejects when the document is not
+   * focused. A host that returns nothing is taken at its word and the press
+   * reads as a success. See `tryCopy`.
+   *
+   * `unknown` and not `void | Promise<void>`: a union would REFUSE the
+   * `(text) => copied.push(text)` a host can write today, because a `void`
+   * return type accepts any returned value and a union does not. Widening is
+   * the only change here that breaks nobody.
    */
-  clipboard?: (text: string) => void;
+  clipboard?: (text: string) => unknown;
   /** How close to a corner a drop has to be to land in it, in pixels. Default
    *  72. 0 switches snapping off. */
   snapThreshold?: number;
@@ -623,12 +634,15 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
    * same shape as `defaultStorage()` and `defaultSession()`, which wrap the
    * reach and not only the call.
    *
-   * `void` on the promise deliberately: `writeText` rejects when the document
-   * is not focused, and an unhandled rejection out of a chat panel's button
-   * does not belong in the host app's console. The button says what happened,
-   * which is the only report anybody needed.
+   * The promise is RETURNED rather than swallowed here, and that is the one
+   * thing that changed when the second and third copy buttons arrived. A
+   * `.catch(() => {})` in this function keeps an unhandled rejection out of
+   * the host app's console and also throws away the only evidence that the
+   * write was refused — so every button said "Copied" over a clipboard that
+   * had not moved. `tryCopy` consumes the rejection at the press instead, so
+   * the console stays clean AND the button can say which happened.
    */
-  const clip: ((text: string) => void) | undefined = (() => {
+  const clip: ((text: string) => unknown) | undefined = (() => {
     if (options.clipboard) return options.clipboard;
     try {
       // The object and not the method: `writeText` is a method on
@@ -638,9 +652,7 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
         navigator?: { clipboard?: { writeText?: (text: string) => Promise<void> } };
       }).navigator?.clipboard;
       if (!board?.writeText) return undefined;
-      return (text: string) => {
-        void Promise.resolve(board.writeText!(text)).catch(() => {});
-      };
+      return (text: string) => board.writeText!(text);
     } catch {
       return undefined;
     }
@@ -1076,6 +1088,62 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
   };
   paintBudget();
 
+  /**
+   * "Copy conversation", and why it is HERE rather than in the header.
+   *
+   * The header is a 280px strip with a drag grip, a title, a gear and a
+   * minimise button in it, and the stylesheet carries a comment about moving
+   * the grip to the far end so that a press aimed at the gear could not start
+   * a drag. A fourth control in that strip is that same defect reintroduced
+   * one button along — and this is not a thing anybody presses mid-sentence,
+   * so it does not need to be one press away.
+   *
+   * The settings view is where the conversation-wide operations already live:
+   * "Clear conversation" is the other one, and the two are the same kind of
+   * thing — a decision about the whole transcript rather than about a line of
+   * it. This view is also the only place with room for the sentence saying
+   * what comes out, which `setRow` demands of every row and which this row
+   * genuinely needs: "markdown, with the step rows" is not guessable from a
+   * button.
+   *
+   * Above Clear, deliberately. Somebody who is about to throw a conversation
+   * away is exactly the person who wanted a copy of it first, and the order of
+   * two rows is the cheapest possible place to say so.
+   *
+   * **No clipboard, no row** — the same rule as the code block's Copy button,
+   * all the way down. Not a disabled row and not a live one that does nothing.
+   */
+  const copyRow = clip
+    ? setRow(
+        "Copy conversation",
+        "Puts the whole transcript on the clipboard as markdown: what you asked, what the " +
+          "agent replied with its formatting intact, and every step it ran, quoted. Paste it " +
+          "into an issue, a message, or another chat.",
+      )
+    : undefined;
+  if (copyRow) {
+    const copyAll = el("button", "dk-copyall");
+    copyAll.textContent = "Copy conversation";
+    copyAll.setAttribute("type", "button");
+    copyAll.addEventListener("click", () => {
+      tryCopy(clip!, asMarkdown(app, spoken), (ok) => {
+        // "Press to select" is the code block's wording and it would be a lie
+        // here: the settings view REPLACES the transcript, so there is
+        // nothing on screen to select. And the status line as well as the
+        // button, because this is the one copy button whose press has no
+        // other visible consequence and because a failed copy is the kind of
+        // thing somebody should be told rather than left to notice.
+        copyAll.textContent = ok ? "Copied" : "Copy failed";
+        status.textContent = ok
+          ? "The conversation is on the clipboard, as markdown."
+          : "The browser would not let this panel write to the clipboard. Close this view and " +
+            "select the conversation by hand.";
+      });
+    });
+    copyRow.appendChild(copyAll);
+    settingsView.appendChild(copyRow);
+  }
+
   const clearRow = setRow(
     "Clear conversation",
     "Throw away everything in this panel and start over. Nothing in the app changes and steps that already ran stay run. A run in flight is stopped, because a transcript the model still remembers and the panel does not is worse than no transcript.",
@@ -1149,6 +1217,32 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
    * because the greeting is the first thing to go in it.
    */
   const lines: ElementLike[] = [];
+
+  /**
+   * The same transcript, as the text it was rendered FROM.
+   *
+   * **This is the whole of "the copy is markdown", and it is a list of
+   * pointers rather than a second copy of the conversation.** The rendered DOM
+   * has lost the markdown by construction — a fence has no fence, a list item
+   * has no `-`, bold is a font weight — so a copy button that read the log back
+   * would paste a wall of prose. Re-deriving markdown from element nodes was
+   * the other option and it is guesswork: `markdown.ts` is deliberately a
+   * one-way parser, and a round trip through it would be a second grammar to
+   * keep in step with the first.
+   *
+   * So the source string is kept at render time instead, and it costs nothing
+   * measurable: every assistant line's markdown is ALREADY alive in `messages`
+   * as that turn's `text` — the loop built the turn out of the same string it
+   * handed to `onSay` — so what is stored here is the same string, not another
+   * one. The person's own lines are their input, which is equally already in
+   * `messages`.
+   *
+   * `text` is a function and not a string because two kinds of entry change
+   * after they are posted: a step row gains its outcome (`outcome` appends to
+   * `Step.text`) and a question gains its answer. A snapshot taken at post time
+   * would copy a transcript in which every step is still pending.
+   */
+  const spoken: Said[] = [];
 
   // Kept rather than inlined, because clearing the conversation puts it back:
   // an empty panel with no greeting looks broken, and a fresh panel is what
@@ -2056,7 +2150,15 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
     row.appendChild(box);
     row.appendChild(skip);
     row.appendChild(reply);
-    post(row);
+    // The question and, once there is one, the answer. Not the `why` text:
+    // that is this panel explaining itself to the person in front of it, and
+    // it is the same three sentences every time -- a transcript that repeated
+    // them per question would bury the conversation in boilerplate.
+    const given = { text: "" };
+    post(row, {
+      who: "aside",
+      text: () => (given.text === "" ? q.question : `${q.question}\n${given.text}`),
+    });
     // The BOX is focused and not the safe button, which is the opposite of the
     // approval dialog, and the asymmetry is the point. There, Enter on a dialog
     // that appeared while somebody was typing must not accept a thousand rows,
@@ -2086,6 +2188,7 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
         const outcome = el("div", "dk-ask-said");
         outcome.textContent = said;
         row.appendChild(outcome);
+        given.text = said;
         scroll();
         rememberNow();
         resolve(decision);
@@ -2211,7 +2314,16 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
     row.appendChild(why);
     row.appendChild(no);
     row.appendChild(yes);
-    post(row);
+    // The question and the answer, and the `why` left out for the reason given
+    // on the other dialog. This is the pair somebody pasting a transcript into
+    // an issue is actually arguing about: what they were asked, and what they
+    // said to it.
+    const given = { text: "" };
+    const asked = question.textContent ?? "";
+    post(row, {
+      who: "aside",
+      text: () => (given.text === "" ? asked : `${asked}\n${given.text}`),
+    });
     // Focus the safe answer, not the destructive one. A person pressing Enter
     // on a dialog that appeared while they were typing should not thereby
     // accept a thousand rows; reaching "Yes" takes one deliberate key.
@@ -2243,6 +2355,7 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
         const outcome = el("div", "dk-ask-said");
         outcome.textContent = said;
         row.appendChild(outcome);
+        given.text = said;
         scroll();
         resolve(decision);
       };
@@ -2273,7 +2386,20 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
   function say(className: string, text: string): ElementLike {
     const line = el("div", className);
     line.textContent = text;
-    return post(line);
+    // The class is already the only thing that distinguishes these lines on
+    // screen, so it is what the copy reads them by too, rather than a second
+    // argument every call site would have to keep in step with the first. A
+    // restored transcript comes back through here with `dk-step dk-step-done`,
+    // which is why this matches a prefix rather than the whole string.
+    const isStep = className.startsWith("dk-step");
+    return post(line, {
+      who: className.startsWith("dk-you") ? "you" : "aside",
+      // A verb's name is a verb's name, on screen and in the paste. The
+      // backticks are the only formatting this panel adds to its own lines,
+      // and they are there so a step row cannot be read as the model's prose
+      // in a window that has lost the step list's border.
+      text: () => (isStep ? `\`${text}\`` : text),
+    });
   }
 
   /**
@@ -2300,7 +2426,40 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
   function sayProse(text: string): ElementLike {
     const line = el("div", "dk-me dk-md");
     renderMarkdown(doc!, line, text, { ...(clip ? { copy: clip } : {}) });
-    return post(line);
+    /**
+     * The one affordance per reply, and it is ALWAYS VISIBLE.
+     *
+     * The same answer the fenced block's Copy button gives, for the same
+     * reason: hover-only is a control that does not exist on a phone, and this
+     * panel is 280px wide at its floor precisely because it is expected to be
+     * there. The alternative — reveal it on `:hover` — also fails the quieter
+     * test, which is that nobody copies what they cannot see is copyable.
+     *
+     * What keeps it from being noise is where it sits and how big it is: last
+     * in the reply, on its own line, aligned to the start of the column, at
+     * the dim 11px of `.dk-md-copy`. One short word under the model's prose,
+     * in a transcript where the model's prose is already the tallest thing.
+     *
+     * Only under the MODEL's replies. The person's own line is text they still
+     * have, and the step rows are not something anybody copies one at a time —
+     * "Copy conversation" is for those.
+     */
+    if (clip) {
+      const button = el("button", "dk-copy");
+      button.setAttribute("type", "button");
+      button.setAttribute("aria-label", "Copy this reply as markdown");
+      button.textContent = "Copy";
+      button.addEventListener("click", () => {
+        tryCopy(clip, text, (ok) => {
+          // The code block's two words, deliberately: the reply is on screen
+          // and selectable, so "select it yourself" is advice somebody can
+          // act on. The settings view's button cannot say that -- see there.
+          button.textContent = ok ? "Copied" : "Press to select";
+        });
+      });
+      line.appendChild(button);
+    }
+    return post(line, { who: "me", text: () => text });
   }
 
   /** Put one element in the transcript, and remember that it is in there.
@@ -2308,8 +2467,9 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
    *  skipped it would be a line "clear conversation" could not clear — which
    *  is a transcript that is half gone, the one outcome worse than either
    *  keeping it or dropping it. */
-  function post(node: ElementLike): ElementLike {
+  function post(node: ElementLike, entry?: Said): ElementLike {
     lines.push(node);
+    if (entry) spoken.push(entry);
     log.appendChild(node);
     scroll();
     return node;
@@ -2451,6 +2611,11 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
     forgetChat(session, app);
     for (const line of lines) line.remove();
     lines.length = 0;
+    // The source text goes with the elements it was rendered from. A copy
+    // button that could still paste a cleared conversation would be the same
+    // defect `forgetChat` is above: destructive has to mean destructive all
+    // the way down.
+    spoken.length = 0;
     conversed = false;
     say("dk-note", greeting);
     // Out of the settings view, because the thing the person just acted on is
@@ -2475,6 +2640,7 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
       // model. Those are not the same thing, and this is the row somebody
       // scrolls back to when they want to know what changed their data.
       commit: kind === "commit",
+      state: "pending",
       text: `${call.name}${kind ? ` (${kind})` : ""}${argSummary(call.args)}`,
     };
     entry.line.textContent = entry.text;
@@ -2482,7 +2648,23 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
       entry.line.setAttribute("title", "Changes data, and may be irreversible.");
     }
     steps.set(call.id, entry);
-    post(entry.line);
+    const called = entry.text;
+    post(entry.line, {
+      who: "aside",
+      // Read at copy time, not at post time: `outcome` appends to this and
+      // `mark` moves the state, so a snapshot here would paste a run in which
+      // nothing had happened yet. The state is said out loud only when the
+      // text does not already carry it -- a done row ends in `· ok` and a
+      // refused one names the refusal, and ` — done` after either is a second
+      // word for the same fact.
+      text: () =>
+        // The verb and its arguments in backticks and the outcome outside
+        // them, which is why the call's own text is captured here: `outcome`
+        // appends to `Step.text`, and monospacing ` · ok · 1,000 matched`
+        // along with it would read as part of the call.
+        `\`${called}\`${entry.text.slice(called.length)}` +
+        (entry.state === "done" || entry.state === "refused" ? "" : ` — ${entry.state}`),
+    });
     return entry;
   }
 
@@ -2490,6 +2672,7 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
    *  call and should read the same whether somebody looked at it while it was
    *  pending or a minute afterwards. The marker is a `::before` in `css.ts`. */
   function mark(entry: Step, state: StepState): void {
+    entry.state = state;
     entry.line.className = `dk-step dk-step-${state}${entry.commit ? " dk-step-commit" : ""}`;
   }
 
@@ -2746,9 +2929,98 @@ export function mountWidget(driver: Driver, options: WidgetOptions): Widget {
  *  on purpose — and not a kind of error. */
 type StepState = "pending" | "running" | "done" | "refused" | "skipped";
 
+/**
+ * One entry of the transcript, as the text a copy would paste.
+ *
+ * Three kinds and not one per class, because the paste only has to answer one
+ * question the rendered panel answers with layout: who said this. `you` and
+ * `me` are the conversation and get a speaker. `aside` is everything else the
+ * panel puts in the log — the step rows, the confirmations, the notes — and
+ * gets quoted. See `asMarkdown`.
+ */
+interface Said {
+  who: "you" | "me" | "aside";
+  text: () => string;
+}
+
+/**
+ * The conversation as markdown, for the clipboard.
+ *
+ * **THE FORMAT, AND THE TEST IT HAD TO PASS.** This text is going into a
+ * GitHub issue, a Slack message, or another chat with a model, and in all three
+ * the reader is somebody who was not here. So it needs two things and nothing
+ * else: the model's markdown intact, and attribution that survives being
+ * pasted into a window that knows nothing about this panel.
+ *
+ * A speaker is a bold label on a line of ITS OWN, and the body starts on the
+ * next line:
+ *
+ *     **You**
+ *
+ *     accept the top thousand Acme contacts
+ *
+ *     > `select-where (describe) where=company=Acme` · ok · 1,000 matched
+ *     > accept the current selection — 1,000 rows?
+ *     > You allowed this.
+ *
+ *     **Contacts**
+ *
+ *     Done — I accepted 1,000 contacts.
+ *
+ * Its own line because the body can begin with a heading or a fence, and
+ * `**Contacts:** # Heading` is a sentence with a stray hash in it. Bold because
+ * it is the one emphasis every target renders, and because a transcript that
+ * still reads correctly as PLAIN text is the one that survives the target that
+ * renders nothing — which is most chat windows. There is no header line and no
+ * timestamp: the labels name the app, so the paste says what it is, and an
+ * invented envelope is a line everybody skips.
+ *
+ * **THE STEP ROWS ARE IN, AS A BLOCKQUOTE.** They are not conversation and the
+ * blockquote says so. They are in because of WHY somebody reaches for this
+ * button: the common case is that the agent did something to their data they
+ * did not expect, and they are about to paste the evidence somewhere. A
+ * transcript of the prose alone is the agent's account of what it did, which is
+ * the one account that should not be the only one — `AuditEvent` exists for
+ * exactly that reason. One `>` per line, so a multi-line question stays inside
+ * the quote, and adjacent entries land in one quoted block rather than a
+ * stutter of them.
+ *
+ * Blank lines are the separator and the last one is a newline, so pasting into
+ * a window that trims trailing whitespace changes nothing.
+ */
+function asMarkdown(app: string, said: Said[]): string {
+  const blocks: string[] = [];
+  for (const entry of said) {
+    const text = entry.text();
+    if (text === "") continue;
+    if (entry.who === "aside") {
+      blocks.push(text.split("\n").map((line) => `> ${line}`).join("\n"));
+      continue;
+    }
+    blocks.push(`**${entry.who === "you" ? "You" : app}**\n\n${text}`);
+  }
+  // Adjacent asides are one blockquote, not two: markdown joins `>` lines that
+  // are not separated by a blank one, and a run of eight steps is one aside
+  // about one run.
+  const out: string[] = [];
+  for (const block of blocks) {
+    const last = out[out.length - 1];
+    if (last !== undefined && last.startsWith(">") && block.startsWith(">")) {
+      out[out.length - 1] = `${last}\n${block}`;
+      continue;
+    }
+    out.push(block);
+  }
+  return out.length === 0 ? "" : `${out.join("\n\n")}\n`;
+}
+
 interface Step {
   line: ElementLike;
   commit: boolean;
+  /** The row's state, kept here for the same reason `text` is: the copy has to
+   *  say that a step was still pending or was skipped, and the only other
+   *  record of that is a class name. */
+  state: StepState;
   /** The row's text so far, kept here rather than read back off the element,
    *  because appending to `textContent` twice is how an outcome ends up on a
    *  row twice. */

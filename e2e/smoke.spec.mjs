@@ -135,7 +135,14 @@ before(async () => {
   const { chromium } = await loadPlaywright();
   demo = await startDemo();
   browser = await launch(chromium);
-  context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+    // Granted so "Copy conversation" can be asserted to have actually
+    // written, rather than asserted to have changed its own label. Chromium
+    // refuses `writeText` without it often enough to make the other version
+    // of this test flaky for the wrong reason.
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
   page = await context.newPage();
   page.on("console", (m) => {
     if (m.type() === "error") consoleErrors.push(m.text());
@@ -374,6 +381,34 @@ describe("the panel, behaviour nothing else checks", () => {
     const clear = page.locator(".dk-clear");
     assert.equal((await clear.innerText()).trim(), "Clear conversation");
     await shot("07-settings");
+
+    /**
+     * "Copy conversation", in a real browser with a real clipboard.
+     *
+     * Here and not in the header: that strip is four controls wide at the
+     * 280px floor already. Above Clear, because somebody about to throw a
+     * conversation away is exactly who wanted a copy of it first.
+     *
+     * The assertion is on what the CLIPBOARD holds and not on the button's
+     * label, which is the whole point of doing it here -- the unit suite can
+     * check that the panel handed a string to an injected function, and only
+     * a browser can say that `navigator.clipboard.writeText` took it.
+     */
+    const copyAll = page.locator(".dk-copyall");
+    assert.equal((await copyAll.innerText()).trim(), "Copy conversation");
+    const order = await page.evaluate(() => {
+      const root = document.querySelector(".dk-host").shadowRoot;
+      const rows = [...root.querySelectorAll(".dk-set-row")];
+      const at = (sel) => rows.findIndex((r) => r.querySelector(sel));
+      return { copy: at(".dk-copyall"), clear: at(".dk-clear") };
+    });
+    assert.ok(order.copy < order.clear, "Copy conversation is not above Clear conversation");
+    await copyAll.click();
+    const pasted = await page.evaluate(() => navigator.clipboard.readText());
+    // The one line this transcript has: the person's own message, under a
+    // speaker label on a line of its own.
+    assert.match(pasted, /\*\*You\*\*\n\n/, `nothing recognisable on the clipboard: ${pasted}`);
+    assert.equal((await copyAll.innerText()).trim(), "Copied");
 
     await clear.click();
     // Clearing leaves the settings view by itself: the thing the person just

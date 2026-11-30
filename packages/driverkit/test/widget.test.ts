@@ -3744,6 +3744,230 @@ test("a fenced block gets a copy button only when the host can copy", async () =
   without.widget.unmount();
 });
 
+// ---- copying the conversation --------------------------------------------
+//
+// The claim under all of these: what lands on the clipboard is the SOURCE
+// text, not a reading of the rendered tree. The panel renders markdown into
+// element nodes and loses the fences, the dashes and the asterisks on the way
+// in, so a copy that round-trips the markdown is proof that the string the
+// model sent is what was kept -- and a copy that came off the DOM could not
+// pass this file at all.
+
+/** The corpus: one of everything the renderer flattens. A fence has no fence
+ *  in the DOM, a list item has no dash, bold is a font weight, and a heading
+ *  is a `div` with no `#`. */
+const RICH = [
+  "# Heading",
+  "",
+  "Some **bold** and `tt` and a [link](https://example.com).",
+  "",
+  "- one",
+  "- two",
+  "",
+  "```js",
+  "const a = 1;",
+  "```",
+].join("\n");
+
+test("one reply copies as the markdown the model sent, not as the rendered text", async () => {
+  const app = contacts();
+  const copied: string[] = [];
+  const { widget, host } = panel(app.driver, [{ text: RICH }], {
+    clipboard: (text) => void copied.push(text),
+  });
+  await ask(host, "show me");
+
+  // One button per reply, always in the tree: not revealed on hover, because
+  // a hover-only control does not exist on the phone this panel's 280px floor
+  // is for. See `sayProse`.
+  const button = host.find("dk-copy");
+  assert.equal(button.length, 1);
+  button[0]!.dispatch("click");
+  assert.deepEqual(copied, [RICH], "the paste is the source, character for character");
+  assert.equal(button[0]!.textContent, "Copied");
+
+  // And the proof that this could not have come off the DOM: the rendered
+  // tree has none of the markdown in it.
+  const rendered = host.one("dk-log").all().map((n) => n.textContent ?? "").join(" ");
+  assert.doesNotMatch(rendered, /```/);
+  assert.doesNotMatch(rendered, /\*\*/);
+  widget.unmount();
+});
+
+test("the whole conversation copies as markdown with speakers, and the steps are quoted", async () => {
+  const app = contacts();
+  const copied: string[] = [];
+  const { widget, host } = panel(
+    app.driver,
+    [
+      { calls: [{ id: "a", name: "select-where", args: { where: "company=Acme", limit: 1000 } }] },
+      { calls: [{ id: "b", name: "accept-selected", args: {} }] },
+      { text: RICH },
+    ],
+    { clipboard: (text) => void copied.push(text) },
+  );
+  await ask(host, "accept the top thousand Acme contacts");
+  await allow(host);
+
+  host.one("dk-gear").dispatch("click");
+  host.one("dk-copyall").dispatch("click");
+  assert.equal(copied.length, 1);
+  const out = copied[0]!;
+
+  // The person's own words under a speaker on a line of its own -- its own
+  // line because a reply can begin with a heading, and `**Contacts:** #
+  // Heading` is a sentence with a stray hash in it.
+  assert.match(out, /\*\*You\*\*\n\naccept the top thousand Acme contacts\n/);
+  // The app's name for the agent, and the reply's markdown intact inside it.
+  assert.match(out, /\*\*Contacts\*\*\n\n# Heading\n/);
+  assert.ok(out.includes("```js\nconst a = 1;\n```"), "the fence did not survive");
+  assert.ok(out.includes("- one\n- two"), "the list did not survive");
+
+  // The step rows are IN, and quoted so they cannot be read as prose: the
+  // common reason to copy a conversation is that the agent did something
+  // unexpected to somebody's data, and the prose alone is the agent's own
+  // account of that.
+  assert.match(out, /^> `select-where \(describe\) where=company=Acme limit=1000` · ok/m);
+  assert.match(out, /^> `accept-selected \(commit\)` · ok/m);
+  // The confirmation and the answer to it, in the same quoted block: that is
+  // the pair somebody pasting this into an issue is arguing about.
+  assert.match(out, /^> accept the current selection — 1,000 rows\?\n> You allowed this\.$/m);
+  // Adjacent asides are one blockquote and not a stutter of them.
+  assert.doesNotMatch(out, /^>.*\n\n>/m);
+  // Ends in exactly one newline, so a window that trims trailing whitespace
+  // changes nothing.
+  assert.ok(out.endsWith("```\n"), `transcript ended: ${JSON.stringify(out.slice(-20))}`);
+  widget.unmount();
+});
+
+test("a step still in flight says so in the copy, because its row's text does not", async () => {
+  // `Step.state` exists for this. A row that has finished carries its own
+  // outcome in its text -- `· ok`, `· refused: …`, `· not run` -- and a row
+  // that has not carries nothing at all, so a transcript copied mid-run would
+  // show a pending call as though it were a completed one. The state is a
+  // class name on the element and nowhere else, which is why it is now also a
+  // field.
+  const app = contacts();
+  const copied: string[] = [];
+  const { widget, host } = panel(
+    app.driver,
+    [
+      () => {
+        // Held before the call, so the row goes up pending and stays there.
+        host.one("dk-pause").dispatch("click");
+        return { calls: [{ id: "a", name: "select-where", args: { where: "company=Acme" } }] };
+      },
+    ],
+    { clipboard: (text) => void copied.push(text), controls: runControls },
+  );
+  await ask(host, "select the Acme ones");
+  assert.match(host.one("dk-step").className, /dk-step-pending/);
+
+  host.one("dk-gear").dispatch("click");
+  host.one("dk-copyall").dispatch("click");
+  assert.match(copied[0]!, /^> `select-where \(describe\) where=company=Acme` — pending$/m);
+  widget.unmount();
+});
+
+test("a refused step keeps the app's own word for it, and the answer that caused it", async () => {
+  // A declined commit is `refused: declined-by-user` and not "skipped": the
+  // app said no on purpose, in its own vocabulary, and the step row already
+  // says so -- so the copy adds no state word of its own. Beside it is the
+  // sentence the person clicked, which is the pair this whole transcript
+  // exists to put next to each other.
+  const app = contacts();
+  const copied: string[] = [];
+  const { widget, host } = panel(
+    app.driver,
+    [{ calls: [{ id: "a", name: "accept-selected", args: {} }] }, { text: "ok" }],
+    { clipboard: (text) => void copied.push(text) },
+  );
+  await ask(host, "accept them");
+  host.one("dk-no").dispatch("click");
+  await settle();
+
+  host.one("dk-gear").dispatch("click");
+  host.one("dk-copyall").dispatch("click");
+  assert.match(copied[0]!, /^> `accept-selected \(commit\)` · refused: declined-by-user$/m);
+  assert.match(copied[0]!, /^> You said no\.$/m);
+  widget.unmount();
+});
+
+test("no way to copy means no copy buttons and no copy row at all", async () => {
+  // The rule `WidgetOptions.clipboard` states, applied to all three buttons:
+  // not a disabled control and not a live one that quietly fails. There is no
+  // `navigator` in this process, so the default reach finds nothing -- the
+  // same answer an insecure origin gives in a browser.
+  const app = contacts();
+  const { widget, host } = panel(app.driver, [{ text: RICH }]);
+  await ask(host, "show me");
+  assert.equal(host.find("dk-copy").length, 0);
+  assert.equal(host.find("dk-md-copy").length, 0);
+  assert.equal(host.find("dk-copyall").length, 0);
+  // The reply itself is all still there, which is the thing that must not be
+  // traded away for the affordance.
+  assert.equal(host.find("dk-md-pre").length, 1);
+  widget.unmount();
+});
+
+test("a clipboard write that is refused says so, rather than saying Copied", async () => {
+  // THE FAILURE MODE WORTH MORE THAN THE FEATURE. `writeText` REJECTS when the
+  // document is not focused or the permission was declined -- it does not
+  // throw -- so a button that only watched for a throw reported success over a
+  // clipboard that had not moved, and the person pastes something else into
+  // their issue and never learns which part of this lied. See `tryCopy`.
+  const app = contacts();
+  const { widget, host } = panel(app.driver, [{ text: RICH }], {
+    clipboard: () => Promise.reject(new Error("NotAllowedError")),
+  });
+  await ask(host, "show me");
+
+  const reply = host.one("dk-copy");
+  reply.dispatch("click");
+  await settle();
+  assert.equal(reply.textContent, "Press to select");
+  // The fenced block's own button, through the same path and with the same
+  // two words: the code is on screen and selectable, so that is advice
+  // somebody can act on.
+  const code = host.one("dk-md-copy");
+  code.dispatch("click");
+  await settle();
+  assert.equal(code.textContent, "Press to select");
+
+  host.one("dk-gear").dispatch("click");
+  const all = host.one("dk-copyall");
+  all.dispatch("click");
+  await settle();
+  // Different words here, because the settings view REPLACES the transcript:
+  // there is nothing on screen to select by hand. Said out loud as well, since
+  // this is the one copy button whose press has no other visible consequence.
+  assert.equal(all.textContent, "Copy failed");
+  assert.match(host.one("dk-status").textContent ?? "", /would not let this panel write/);
+  widget.unmount();
+});
+
+test("clearing the conversation clears what a copy would paste", async () => {
+  // `forgetChat`'s argument one level up: a copy button that could still paste
+  // a conversation the person threw away is the destructive option failing to
+  // be destructive all the way down.
+  const app = contacts();
+  const copied: string[] = [];
+  const { widget, host } = panel(app.driver, [{ text: RICH }], {
+    clipboard: (text) => void copied.push(text),
+  });
+  await ask(host, "show me");
+  host.one("dk-gear").dispatch("click");
+  host.one("dk-clear").dispatch("click");
+  host.one("dk-gear").dispatch("click");
+  host.one("dk-copyall").dispatch("click");
+  // The greeting the fresh panel put back, quoted as the panel's own line, and
+  // nothing of the conversation.
+  assert.doesNotMatch(copied[0]!, /# Heading/);
+  assert.doesNotMatch(copied[0]!, /\*\*You\*\*/);
+  assert.match(copied[0]!, /^> Ask me to do things in Contacts/);
+  widget.unmount();
+});
+
 // ---- theme ---------------------------------------------------------------
 
 test("the theme is a class on the host element, and it does not disturb the position classes", () => {
